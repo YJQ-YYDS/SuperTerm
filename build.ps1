@@ -45,6 +45,7 @@ $dependencies = @{
     'System.Threading.Tasks.Extensions.4.5.4' = 'net461'
     'System.ValueTuple.4.6.2' = 'net462'
     'SharpZipLib.1.4.2' = 'netstandard2.0'
+    'ZXing.Net.0.16.11' = 'net47'
 }
 if (!(Test-Path -LiteralPath (Join-Path $PackagesDirectory 'SSH.NET.2026.0.1'))) {
     $nuget = Get-Command nuget.exe -ErrorAction SilentlyContinue
@@ -60,13 +61,20 @@ if (!(Test-Path -LiteralPath (Join-Path $PackagesDirectory 'SharpZipLib.1.4.2'))
     & $nuget.Source install SharpZipLib -Version 1.4.2 -OutputDirectory $PackagesDirectory -Source https://api.nuget.org/v3/index.json -NonInteractive
     if ($LASTEXITCODE -ne 0) { throw 'SharpZipLib restore failed.' }
 }
+if (!(Test-Path -LiteralPath (Join-Path $PackagesDirectory 'ZXing.Net.0.16.11/lib/net47/zxing.dll'))) {
+    $nuget = Get-Command nuget.exe -ErrorAction SilentlyContinue
+    if (!$nuget) { throw 'Restore ZXing.Net 0.16.11 with nuget install ZXing.Net -Version 0.16.11 -OutputDirectory <PackagesDirectory>.' }
+    & $nuget.Source install ZXing.Net -Version 0.16.11 -Framework net47 -OutputDirectory $PackagesDirectory -Source https://api.nuget.org/v3/index.json -NonInteractive
+    if ($LASTEXITCODE -ne 0) { throw 'ZXing.Net restore failed.' }
+}
 foreach ($package in $dependencies.Keys) {
     $lib = Join-Path $PackagesDirectory (Join-Path $package ('lib\' + $dependencies[$package]))
     $assembly = Get-ChildItem -LiteralPath $lib -Filter '*.dll'
+    if ($package -like 'ZXing.Net.*') { $assembly = $assembly | Where-Object Name -eq 'zxing.dll' }
     if (@($assembly).Count -eq 0) { throw "Missing dependency $package." }
     foreach ($dll in $assembly) {
         $compilerArgs += "/resource:$($dll.FullName),SuperTerm.Dependencies.$($dll.Name)"
-        if ($dll.Name -in @('Renci.SshNet.dll', 'ICSharpCode.SharpZipLib.dll')) {
+        if ($dll.Name -in @('Renci.SshNet.dll', 'ICSharpCode.SharpZipLib.dll', 'BouncyCastle.Cryptography.dll', 'zxing.dll')) {
             $compilerArgs += "/reference:$($dll.FullName)"
         }
     }
