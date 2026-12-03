@@ -1,0 +1,80 @@
+param(
+    [string]$OutputPath = (Join-Path $PSScriptRoot 'SuperTerm.exe'),
+    [string]$FrameworkReferences,
+    [string]$PackagesDirectory = (Join-Path $env:TEMP 'SuperTerm-nuget\packages')
+)
+
+$ErrorActionPreference = 'Stop'
+$compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+if (-not (Test-Path -LiteralPath $compiler)) {
+    throw 'The Windows .NET Framework 4.x C# compiler is required.'
+}
+
+$sources = @(Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Filter '*.cs' | ForEach-Object FullName)
+$manifest = Join-Path $PSScriptRoot 'src\app.manifest'
+$icon = Join-Path $PSScriptRoot 'src\SuperTerm.ico'
+$output = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
+$compilerArgs = @(
+    '/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/codepage:65001',
+    '/utf8output',
+    "/win32manifest:$manifest", "/win32icon:$icon", "/resource:$icon,SuperTerm.SuperTerm.ico", "/out:$output"
+)
+if ($FrameworkReferences) {
+    $compilerArgs += '/noconfig', '/nostdlib+'
+    foreach ($reference in @('mscorlib', 'System', 'System.Core', 'System.Drawing', 'System.Windows.Forms', 'Accessibility', 'Microsoft.CSharp',
+        'System.Runtime.Serialization', 'System.Xml', 'System.IO.Compression', 'System.Security')) {
+        $compilerArgs += '/reference:' + (Join-Path $FrameworkReferences "$reference.dll")
+    }
+    $compilerArgs += '/reference:' + (Join-Path $FrameworkReferences 'Facades/netstandard.dll')
+} else {
+    $compilerArgs += '/reference:System.Drawing.dll,System.Windows.Forms.dll,System.Runtime.Serialization.dll,System.IO.Compression.dll,System.Security.dll,Microsoft.CSharp.dll'
+    $compilerArgs += '/reference:' + (Join-Path (Split-Path $compiler) 'netstandard.dll')
+}
+$dependencies = @{
+    'SSH.NET.2026.0.1' = 'net462'
+    'BouncyCastle.Cryptography.2.7.0' = 'net461'
+    'Microsoft.Bcl.AsyncInterfaces.8.0.0' = 'net462'
+    'Microsoft.Bcl.Cryptography.10.0.15' = 'net462'
+    'Microsoft.Extensions.DependencyInjection.Abstractions.8.0.2' = 'net462'
+    'Microsoft.Extensions.Logging.Abstractions.8.0.3' = 'net462'
+    'System.Buffers.4.6.1' = 'net462'
+    'System.Formats.Asn1.10.0.15' = 'net462'
+    'System.Memory.4.6.3' = 'net462'
+    'System.Numerics.Vectors.4.6.1' = 'net462'
+    'System.Runtime.CompilerServices.Unsafe.6.1.2' = 'net462'
+    'System.Threading.Tasks.Extensions.4.5.4' = 'net461'
+    'System.ValueTuple.4.6.2' = 'net462'
+    'SharpZipLib.1.4.2' = 'netstandard2.0'
+}
+if (!(Test-Path -LiteralPath (Join-Path $PackagesDirectory 'SSH.NET.2026.0.1'))) {
+    $nuget = Get-Command nuget.exe -ErrorAction SilentlyContinue
+    if (!$nuget) {
+        throw 'Restore SSH.NET 2026.0.1 with nuget install SSH.NET -Version 2026.0.1 -Framework net462 -OutputDirectory <PackagesDirectory>.'
+    }
+    & $nuget.Source install SSH.NET -Version 2026.0.1 -Framework net462 -OutputDirectory $PackagesDirectory -Source https://api.nuget.org/v3/index.json -NonInteractive
+    if ($LASTEXITCODE -ne 0) { throw 'SSH.NET restore failed.' }
+}
+if (!(Test-Path -LiteralPath (Join-Path $PackagesDirectory 'SharpZipLib.1.4.2'))) {
+    $nuget = Get-Command nuget.exe -ErrorAction SilentlyContinue
+    if (!$nuget) { throw 'Restore SharpZipLib 1.4.2 with nuget install SharpZipLib -Version 1.4.2 -OutputDirectory <PackagesDirectory>.' }
+    & $nuget.Source install SharpZipLib -Version 1.4.2 -OutputDirectory $PackagesDirectory -Source https://api.nuget.org/v3/index.json -NonInteractive
+    if ($LASTEXITCODE -ne 0) { throw 'SharpZipLib restore failed.' }
+}
+foreach ($package in $dependencies.Keys) {
+    $lib = Join-Path $PackagesDirectory (Join-Path $package ('lib\' + $dependencies[$package]))
+    $assembly = Get-ChildItem -LiteralPath $lib -Filter '*.dll'
+    if (@($assembly).Count -eq 0) { throw "Missing dependency $package." }
+    foreach ($dll in $assembly) {
+        $compilerArgs += "/resource:$($dll.FullName),SuperTerm.Dependencies.$($dll.Name)"
+        if ($dll.Name -in @('Renci.SshNet.dll', 'ICSharpCode.SharpZipLib.dll')) {
+            $compilerArgs += "/reference:$($dll.FullName)"
+        }
+    }
+}
+$notices = Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt'
+if (Test-Path -LiteralPath $notices) { $compilerArgs += "/resource:$notices,SuperTerm.ThirdPartyNotices.txt" }
+& $compiler @compilerArgs @sources
+if ($LASTEXITCODE -ne 0) {
+    throw 'SuperTerm compilation failed.'
+}
+Write-Output $output
