@@ -4,6 +4,8 @@ using System.IO;
 using System.Linq;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Threading;
 
 namespace SuperTerm
@@ -16,8 +18,24 @@ namespace SuperTerm
         [DataMember] public string Name = "";
         [DataMember] public string Command = "";
         [DataMember(EmitDefaultValue = false)] public bool AutoExecute;
+        [DataMember(EmitDefaultValue = false)] public byte[] ProtectedPassword;
 
-        public string Title { get { return String.IsNullOrEmpty(Name) ? Command : Name; } }
+        public bool ForAuthentication { get { return ProtectedPassword != null; } }
+        public string Title { get { return String.IsNullOrEmpty(Name) ? (ForAuthentication ? "密码认证" : Command) : Name; } }
+
+        public void SavePassword(string password)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(password);
+            try { ProtectedPassword = ProtectedData.Protect(bytes, Id.ToByteArray(), DataProtectionScope.CurrentUser); }
+            finally { Array.Clear(bytes, 0, bytes.Length); }
+        }
+
+        public string LoadPassword()
+        {
+            byte[] bytes = ProtectedData.Unprotect(ProtectedPassword, Id.ToByteArray(), DataProtectionScope.CurrentUser);
+            try { return Encoding.UTF8.GetString(bytes); }
+            finally { Array.Clear(bytes, 0, bytes.Length); }
+        }
 
         public static bool IsSingleLine(string text)
         {
@@ -26,8 +44,10 @@ namespace SuperTerm
 
         public bool IsValid()
         {
-            return Id != Guid.Empty && IsSingleLine(Name) && Name.Length <= NameLimit && IsSingleLine(Command) &&
-                Command.Length <= CommandLimit && !String.IsNullOrWhiteSpace(Command);
+            if (Id == Guid.Empty || !IsSingleLine(Name) || Name.Length > NameLimit) return false;
+            if (ForAuthentication)
+                return Command == "" && !AutoExecute && ProtectedPassword.Length > 0 && ProtectedPassword.Length <= 32768;
+            return IsSingleLine(Command) && Command.Length <= CommandLimit && !String.IsNullOrWhiteSpace(Command);
         }
     }
 
@@ -82,6 +102,11 @@ namespace SuperTerm
             new DataContractJsonSerializer(typeof(CommandShortcut[])).WriteObject(file, entries);
         }
 
+        public CommandShortcut[] Exportable()
+        {
+            return Load().Where(entry => !entry.ForAuthentication).ToArray();
+        }
+
         public void Move(Guid id, Guid? anchor, bool after)
         {
             Update(entries =>
@@ -99,9 +124,11 @@ namespace SuperTerm
             int added = 0;
             Update(entries =>
             {
-                var existing = new HashSet<Tuple<string, string>>(entries.Select(entry => Tuple.Create(entry.Name, entry.Command)));
+                var existing = new HashSet<Tuple<string, string>>(entries.Where(entry => !entry.ForAuthentication)
+                    .Select(entry => Tuple.Create(entry.Name, entry.Command)));
                 foreach (var item in imported)
                 {
+                    if (item.ForAuthentication) continue;
                     if (!existing.Add(Tuple.Create(item.Name, item.Command))) continue;
                     entries.Add(new CommandShortcut { Name = item.Name, Command = item.Command, AutoExecute = item.AutoExecute });
                     added++;

@@ -22,6 +22,7 @@ namespace SuperTerm
         private const string StartMenuDisabled = "StartMenuShortcut=0";
         private const string CommandShortcutBarHidden = "CommandShortcutBar=0";
         private const string OpenConsoleHidden = "OpenConsoleButton=0";
+        private const string MfaHidden = "MfaButton=0";
         private const string LocalDirectoryOption = "LocalTerminalDirectory=";
         public bool CollapseSessions;
         public ToolbarVisibility Toolbar = ToolbarVisibility.Expanded;
@@ -30,6 +31,7 @@ namespace SuperTerm
         public bool AddToStartMenu = true;
         public bool HideCommandShortcutBar;
         public bool HideOpenConsoleButton;
+        public bool HideMfaButton;
         public string LocalTerminalDirectory = "";
         public int AutoReconnectAttempts = 3;
         public int AutoReconnectSeconds = 3;
@@ -58,6 +60,7 @@ namespace SuperTerm
                     result.AddToStartMenu = !options.Contains(StartMenuDisabled);
                     result.HideCommandShortcutBar = options.Contains(CommandShortcutBarHidden);
                     result.HideOpenConsoleButton = options.Contains(OpenConsoleHidden);
+                    result.HideMfaButton = options.Contains(MfaHidden);
                     var directory = options.FirstOrDefault(line => line.StartsWith(LocalDirectoryOption, StringComparison.Ordinal));
                     if (directory != null) result.LocalTerminalDirectory = directory.Substring(LocalDirectoryOption.Length);
                     result.AutoReconnectAttempts = ReadNumber(options, "AutoReconnectAttempts=", 0, 10, 3);
@@ -116,6 +119,7 @@ namespace SuperTerm
                     if (!AddToStartMenu) writer.WriteLine(StartMenuDisabled);
                     if (HideCommandShortcutBar) writer.WriteLine(CommandShortcutBarHidden);
                     if (HideOpenConsoleButton) writer.WriteLine(OpenConsoleHidden);
+                    if (HideMfaButton) writer.WriteLine(MfaHidden);
                     if (LocalTerminalDirectory.Length != 0) writer.WriteLine(LocalDirectoryOption + LocalTerminalDirectory);
                     writer.WriteLine("AutoReconnectAttempts=" + AutoReconnectAttempts.ToString(CultureInfo.InvariantCulture));
                     writer.WriteLine("AutoReconnectSeconds=" + AutoReconnectSeconds.ToString(CultureInfo.InvariantCulture));
@@ -229,6 +233,7 @@ namespace SuperTerm
                 window.UpdateCommandShortcutVisibility(window.Active);
                 window.updateQuickHintVisibility();
                 window.setOpenConsoleHidden(preferences.HideOpenConsoleButton);
+                window.setMfaHidden(preferences.HideMfaButton);
                 window.ApplyRecentConnectionCount(preferences.RecentConnectionCount);
                 if (before.CollapseSessions != preferences.CollapseSessions)
                     window.setSidebarCollapsed(preferences.CollapseSessions);
@@ -303,7 +308,7 @@ namespace SuperTerm
             const int terminalDirectoryRow = 6, terminalDirectoryHeight = 72;
             const int commandHelpRow = 11, commandHelpHeight = 132;
             const int reconnectRow = 13, reconnectRowHeight = 62;
-            int[] rowHeights = { optionHeight, optionHeight, optionHeight, optionHeight, optionHeight, optionHeight,
+            int[] rowHeights = { optionHeight, optionHeight, optionHeight, optionHeight, optionHeight, 74,
                 terminalDirectoryHeight, optionHeight, optionHeight, optionHeight, optionHeight, commandHelpHeight,
                 optionHeight, reconnectRowHeight, optionHeight, optionHeight, optionHeight, optionHeight, optionHeight, optionHeight };
             var options = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
@@ -391,7 +396,14 @@ namespace SuperTerm
             SettingsWindow.AddRow(layout, 3, "终端外观", style);
             SettingsWindow.AddRow(layout, 4, "高亮显示", highlights);
             var hideOpenConsole = Check("隐藏「打开 Console」按钮", preferences.HideOpenConsoleButton);
-            SettingsWindow.AddRow(layout, 5, "主界面按钮", hideOpenConsole);
+            var hideMfa = Check("隐藏 MFA 功能", preferences.HideMfaButton);
+            var mainActions = new TableLayoutPanel { Height = 66, ColumnCount = 1, RowCount = 2 };
+            mainActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            mainActions.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            mainActions.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            mainActions.Controls.Add(hideOpenConsole, 0, 0);
+            mainActions.Controls.Add(hideMfa, 0, 1);
+            SettingsWindow.AddRow(layout, 5, "主界面按钮", mainActions);
 
             var terminalDirectory = new CommandTextBox { Text = preferences.LocalTerminalDirectory, AccessibleName = "本地终端默认目录" };
             terminalDirectory.SetPlaceholder(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
@@ -609,6 +621,7 @@ namespace SuperTerm
                     Toolbar = (ToolbarVisibility)toolbar.SelectedIndex, RemoteInputUndo = undo.Checked, CommandHints = commandHints.Checked,
                     AddToStartMenu = startMenu.Checked, HideCommandShortcutBar = hideShortcuts.Checked,
                     HideOpenConsoleButton = hideOpenConsole.Checked,
+                    HideMfaButton = hideMfa.Checked,
                     LocalTerminalDirectory = directory,
                     AutoReconnectAttempts = reconnectAttempts.SelectedIndex,
                     AutoReconnectSeconds = reconnectDelay.SelectedIndex + 1,

@@ -16,6 +16,7 @@ namespace SuperTerm
         private Control resizeGrip;
         private Control[] resizeCorners;
         private FormWindowState lastWindowState;
+        private Size normalSize;
         protected static readonly Icon ApplicationIcon = new Icon(typeof(ThemeWindow), "SuperTerm.ico");
 
         protected ThemeWindow(bool resizable)
@@ -182,6 +183,8 @@ namespace SuperTerm
         {
             base.OnResize(e);
             LayoutResizeCorners();
+            if (resizable && WindowState == FormWindowState.Normal)
+                normalSize = Size;
             if (WindowState == lastWindowState)
                 return;
             lastWindowState = WindowState;
@@ -228,8 +231,25 @@ namespace SuperTerm
 
         protected override void WndProc(ref Message m)
         {
-            const int sizeFrame = 0x0083, hit = 0x0084, paintFrame = 0x0085, activateFrame = 0x0086, minMax = 0x0024;
-            if (m.Msg == sizeFrame || m.Msg == paintFrame)
+            const int sizeFrame = 0x0083, hit = 0x0084, paintFrame = 0x0085, activateFrame = 0x0086, positionChanged = 0x0047;
+            if (m.Msg == sizeFrame)
+            {
+                if (resizable && m.LParam != IntPtr.Zero && IsZoomed(m.HWnd))
+                {
+                    // Let Windows size the outer frame for the destination monitor.
+                    // Clip that frame to the monitor work area for the custom-drawn client.
+                    var proposed = (NativeRectangle)Marshal.PtrToStructure(m.LParam, typeof(NativeRectangle));
+                    var bounds = Rectangle.FromLTRB(proposed.Left, proposed.Top, proposed.Right, proposed.Bottom);
+                    var workArea = Screen.FromRectangle(bounds).WorkingArea;
+                    var client = Rectangle.Intersect(bounds, workArea);
+                    if (client.Width > 0 && client.Height > 0)
+                        Marshal.StructureToPtr(new NativeRectangle { Left = client.Left, Top = client.Top,
+                            Right = client.Right, Bottom = client.Bottom }, m.LParam, false);
+                }
+                m.Result = IntPtr.Zero;
+                return;
+            }
+            if (m.Msg == paintFrame)
             {
                 m.Result = IntPtr.Zero;
                 return;
@@ -240,15 +260,13 @@ namespace SuperTerm
                 m.Result = DefWindowProc(m.HWnd, m.Msg, m.WParam, new IntPtr(-1));
                 return;
             }
+            Size restoredSize = Size.Empty;
+            if (m.Msg == positionChanged && resizable && lastWindowState == FormWindowState.Maximized && !IsZoomed(m.HWnd))
+                restoredSize = normalSize;
             base.WndProc(ref m);
-            if (m.Msg == minMax && resizable && IsHandleCreated)
-            {
-                MinMaxInfo value = (MinMaxInfo)Marshal.PtrToStructure(m.LParam, typeof(MinMaxInfo));
-                Screen screen = Screen.FromHandle(Handle);
-                value.Position = new Point(screen.WorkingArea.Left - screen.Bounds.Left, screen.WorkingArea.Top - screen.Bounds.Top);
-                value.Size = new Point(screen.WorkingArea.Width, screen.WorkingArea.Height);
-                Marshal.StructureToPtr(value, m.LParam, false);
-            }
+            // WinForms may add a thick-frame allowance to the restored bounds. Our normal client fills that frame.
+            if (!restoredSize.IsEmpty && WindowState == FormWindowState.Normal && Size != restoredSize)
+                Size = restoredSize;
             if (m.Msg != hit)
                 return;
             m.Result = new IntPtr(1);
@@ -272,10 +290,13 @@ namespace SuperTerm
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        private struct MinMaxInfo
+        private struct NativeRectangle
         {
-            public Point Reserved, Size, Position, MinTrackSize, MaxTrackSize;
+            public int Left, Top, Right, Bottom;
         }
+
+        [DllImport("user32.dll")]
+        private static extern bool IsZoomed(IntPtr handle);
 
         [DllImport("user32.dll")]
         private static extern bool ReleaseCapture();

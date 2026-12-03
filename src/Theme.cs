@@ -718,6 +718,8 @@ namespace SuperTerm
 
     internal class ThemeFrame : Panel
     {
+        public Color Outline { get; set; }
+        public bool HighlightFocus { get; set; }
         public ThemeFrame()
         {
             SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
@@ -727,7 +729,7 @@ namespace SuperTerm
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            using (var pen = new Pen(Ui.Line))
+            using (var pen = new Pen(HighlightFocus && ContainsFocus ? Ui.Accent : Outline.IsEmpty ? Ui.Line : Outline))
                 e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
             base.OnPaint(e);
         }

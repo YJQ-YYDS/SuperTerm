@@ -154,8 +154,10 @@ namespace SuperTerm
                     using (var dialog = new CredentialDialog(profile, true, saved != null))
                     {
                         if (dialog.ShowDialog(this) != DialogResult.OK || closing || workspace.Closing) return false;
-                        workspace.ConnectionVerified = CreatePasswordSave(saved, dialog);
-                        workspace.PendingAccess = new SshAccess(dialog.Profile, dialog.Secret, ConfirmHost);
+                        var save = CreatePasswordSave(saved, dialog);
+                        var access = new SshAccess(dialog.Profile, dialog.Secret, ConfirmHost, RequestSshChallenge, RequestSshPasswordRetry);
+                        workspace.PendingAccess = access;
+                        workspace.ConnectionVerified = save == null ? null : (Action)(() => save(access.VerifiedPassword));
                         workspace.PendingProfile = dialog.Profile;
                     }
                 }
@@ -382,6 +384,7 @@ namespace SuperTerm
             {
                 profile.User = previous.User;
                 profile.KeyPath = previous.KeyPath;
+                profile.KeyboardInteractive = previous.KeyboardInteractive;
             }
         }
 

@@ -67,7 +67,8 @@ namespace SuperTerm
         public void SetEntries(CommandShortcut[] value)
         {
             if (entries.Length == value.Length && entries.Zip(value, (a, b) => a.Id == b.Id && a.Name == b.Name &&
-                a.Command == b.Command && a.AutoExecute == b.AutoExecute).All(equal => equal)) return;
+                a.Command == b.Command && a.AutoExecute == b.AutoExecute &&
+                (a.ProtectedPassword ?? Array.Empty<byte>()).SequenceEqual(b.ProtectedPassword ?? Array.Empty<byte>())).All(equal => equal)) return;
 
             Guid? nearScroll = buttons.Where(button => button.Right > scroll.Value)
                 .Select(button => (Guid?)((CommandShortcut)button.Tag).Id).FirstOrDefault();
@@ -100,7 +101,8 @@ namespace SuperTerm
             button.Width = Math.Max(44, MeasureTitle(title) + padding);
             button.Left = stripWidth;
             stripWidth += button.Width + 5;
-            hints.SetToolTip(button, entry.AutoExecute ? entry.Title + "\r\n点击后自动执行" : entry.Title);
+            hints.SetToolTip(button, entry.ForAuthentication ? entry.Title + "\r\n在密码提示处自动提交" :
+                entry.AutoExecute ? entry.Title + "\r\n点击后自动执行" : entry.Title);
             strip.Controls.Add(button);
 
             Rectangle dragBounds = Rectangle.Empty;

@@ -26,6 +26,7 @@ namespace SuperTerm
             TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsClipping;
         private readonly TerminalBuffer buffer = new TerminalBuffer(80, 24);
         private readonly TerminalInputUndo inputUndo;
+        private bool inputSinceOutput;
         private readonly Timer cursorTimer = new Timer { Interval = 500 };
         private Font regular, bold, cjk, cjkBold;
         private int fontSize = 13;
@@ -127,6 +128,7 @@ namespace SuperTerm
 
         public void SetConnection(bool active, string newline, bool enableIme, bool serial = true)
         {
+            inputSinceOutput = false;
             connectionDraft = recalledConnectionCommand = null;
             inputUndo.Clear();
             ClearCommandHint();
@@ -174,6 +176,7 @@ namespace SuperTerm
 
         public void Feed(string value)
         {
+            if (value.Length != 0) inputSinceOutput = false;
             int oldFirst = firstRow, oldColumn = firstColumn, oldHistory = buffer.HistoryCount;
             bool wasAlternate = buffer.Alternate;
             bool wasCursorVisible = buffer.CursorVisible;
@@ -1026,6 +1029,7 @@ namespace SuperTerm
 
         private void Transmit(string value)
         {
+            inputSinceOutput = true;
             if (Input != null)
                 Input(value);
         }
@@ -1066,6 +1070,29 @@ namespace SuperTerm
             Focus();
             string input = buffer.BracketedPaste ? "\x1b[200~" + text + "\x1b[201~" : text;
             SendInput(execute ? input + enter : input);
+            return true;
+        }
+
+        public bool InsertAuthenticationInput(string text)
+        {
+            return ShortcutState == ShortcutPromptState.Protected && SendAuthenticationInput(text, false);
+        }
+
+        public bool SubmitPassword(string text)
+        {
+            return CanSubmitPassword && SendAuthenticationInput(text, true);
+        }
+
+        public bool CanSubmitPassword { get { return connected && !inputSinceOutput && TerminalPrompt.IsPasswordPrompt(buffer); } }
+
+        private bool SendAuthenticationInput(string text, bool submit)
+        {
+            if (String.IsNullOrEmpty(text) || text.Length > CommandShortcut.CommandLimit || !CommandShortcut.IsSingleLine(text)) return false;
+            Focus();
+            PrepareCommandInput();
+            followCursor = true;
+            RevealCursor();
+            Transmit(submit ? text + enter : text);
             return true;
         }
 

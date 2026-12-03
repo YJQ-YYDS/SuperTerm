@@ -9,9 +9,12 @@ namespace SuperTerm
         private readonly TextBox input = new TextBox { UseSystemPasswordChar = true, MaxLength = 256, AccessibleName = "ZIP 加密口令" };
         public string Password { get { return input.Text; } }
 
-        public SessionArchivePasswordWindow(bool creating, string detail) : base(false)
+        public SessionArchivePasswordWindow(bool creating, string detail) : this(creating, detail, null, false) { }
+
+        public SessionArchivePasswordWindow(bool creating, string detail, Func<string, bool> validator, bool mfa = true) : base(false)
         {
-            Text = creating ? "设置 ZIP 加密口令" : "解锁会话包";
+            Text = creating ? (mfa ? "设置 MFA 加密口令" : "设置 ZIP 加密口令") : (mfa ? "解锁 MFA 备份" : "解锁会话包");
+            if (mfa) input.AccessibleName = "MFA 加密口令";
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
             ClientSize = new Size(502, creating ? 258 : 214);
@@ -42,9 +45,9 @@ namespace SuperTerm
             proceed.Click += delegate
             {
                 if (String.IsNullOrWhiteSpace(input.Text)) { error.Text = "请输入加密口令。"; input.Focus(); return; }
-                if (creating && !SessionArchive.ValidExportPassword(input.Text))
+                if (creating && !(validator ?? SessionArchive.ValidExportPassword)(input.Text))
                 {
-                    error.Text = "请输入 3–99 个半角字符，首尾空格不计入最短长度。";
+                    error.Text = mfa ? "请输入 12–128 个字符的口令。" : "请输入 3–99 个半角字符，首尾空格不计入最短长度。";
                     input.Focus();
                     return;
                 }

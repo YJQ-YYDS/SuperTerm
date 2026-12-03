@@ -1,6 +1,7 @@
 using System;
 using System.Drawing;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Windows.Forms;
 
 namespace SuperTerm
@@ -91,10 +92,28 @@ namespace SuperTerm
                 return;
             }
             var view = target.View;
+            if (entry.ForAuthentication)
+            {
+                if (!view.CanSubmitPassword)
+                {
+                    status.Text = "请在终端出现密码提示时点击此快捷项。";
+                    return;
+                }
+                try
+                {
+                    status.Text = view.SubmitPassword(entry.LoadPassword()) ? "已提交密码。" : "请在终端出现密码提示时点击此快捷项。";
+                }
+                catch (CryptographicException) { status.Text = "当前 Windows 账户无法读取此密码，请编辑快捷项重新保存。"; }
+                return;
+            }
             if (view.ShortcutState == ShortcutPromptState.Protected)
             {
-                status.Text = "终端正在等待认证输入，请先完成认证。";
-                view.Focus();
+                if (MessageBox.Show(this, "终端正在等待密码、口令或验证码。将这条快捷命令的内容填到当前认证提示？\r\n\r\n填入后请按回车提交。",
+                        "填入认证提示", MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                    return;
+                if (Active == target && CanInsertShortcut(target) && view.InsertAuthenticationInput(entry.Command))
+                    status.Text = "已填入认证内容，按回车提交。";
+                else status.Text = "当前认证提示已变化，请重新检查。";
                 return;
             }
             if (entry.AutoExecute && view.HasShortcutDraft)

@@ -18,15 +18,14 @@ namespace SuperTerm
         private static readonly Regex Sensitive = new Regex(
             @"(?:password|passphrase|密码|口令|verification\s+code|验证码|one.time\s+code|\b(?:otp|pin)\b)[^:\r\n：]{0,96}[:：?？]\s*\z",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex Password = new Regex(
+            @"\A(?:(?:\[sudo\]\s+)?password(?:\s+for\s+[^:：?？]+)?|[^\s:：?？]+'s\s+password|(?:enter\s+)?(?:your\s+|the\s+)?(?:current\s+|login\s+|root\s+|user\s+)?password|(?:(?:请)?输入(?:当前|登录|用户)?)?密码)[ \t]*[:：?？]\s*\z",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         public static ShortcutPromptState ShortcutState(TerminalBuffer buffer)
         {
             if (buffer.Alternate || !buffer.CursorVisible) return ShortcutPromptState.Unavailable;
-            int row = buffer.HistoryCount + buffer.Y;
-            var line = buffer.GetRow(row);
-            string text = ReadBeforeCursor(line, buffer.X).TrimStart();
-            if (text.Length == 0 && buffer.Y > 0)
-                text = ReadBeforeCursor(buffer.GetRow(row - 1), buffer.Columns).Trim();
+            string text = PromptText(buffer);
             if (Sensitive.IsMatch(text)) return ShortcutPromptState.Protected;
             if (!CanInspect(buffer)) return ShortcutPromptState.Uncertain;
             string command;
@@ -34,6 +33,25 @@ namespace SuperTerm
                 TryReadCommand(buffer, TerminalCommandHintMode.Linux, out command) || Network.IsMatch(text))
                 return ShortcutPromptState.Shell;
             return ShortcutPromptState.Uncertain;
+        }
+
+        public static bool IsPasswordPrompt(TerminalBuffer buffer)
+        {
+            if (buffer.Alternate || !buffer.CursorVisible || buffer.X == 0) return false;
+            var line = buffer.GetRow(buffer.HistoryCount + buffer.Y);
+            for (int column = buffer.X; column < line.Length; column++)
+                if (line[column].Trailing || !String.IsNullOrWhiteSpace(line[column].Text)) return false;
+            return Password.IsMatch(ReadBeforeCursor(line, buffer.X).TrimStart());
+        }
+
+        private static string PromptText(TerminalBuffer buffer)
+        {
+            int row = buffer.HistoryCount + buffer.Y;
+            var line = buffer.GetRow(row);
+            string text = ReadBeforeCursor(line, buffer.X).TrimStart();
+            if (text.Length == 0 && buffer.Y > 0)
+                text = ReadBeforeCursor(buffer.GetRow(row - 1), buffer.Columns).Trim();
+            return text;
         }
 
         public static bool CanInspect(TerminalBuffer buffer)

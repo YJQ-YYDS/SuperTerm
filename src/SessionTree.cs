@@ -225,7 +225,7 @@ namespace SuperTerm
         {
             return String.Join("\u001f", item.Id, item.Folder, item.Name, item.IsSerial, item.Protocol, item.Host, item.Port, item.User, item.FtpAnonymous,
                 item.TelnetEncodingName,
-                item.KeyPath, item.KeyWithoutPassphrase, item.SkipHostKeyPrompt,
+                item.KeyPath, item.KeyWithoutPassphrase, item.KeyboardInteractive, item.SkipHostKeyPrompt,
                 item.ProtectedKeyPassphrase == null ? "" : Convert.ToBase64String(item.ProtectedKeyPassphrase),
                 item.ProtectedPassword == null ? "" : Convert.ToBase64String(item.ProtectedPassword),
                 item.ComPort, item.Serial == null ? "" : String.Join(",", item.Serial.Baud, item.Serial.DataBits, item.Serial.Parity,
@@ -561,8 +561,9 @@ namespace SuperTerm
             try
             {
                 string path;
-                using (var dialog = new OpenFileDialog { Filter = "支持的会话文件 (*.zip;*.xts;*.xsh)|*.zip;*.xts;*.xsh|" +
-                    Program.DisplayName + " 会话包 (*.zip)|*.zip|Xshell 备份或会话 (*.xts;*.xsh)|*.xts;*.xsh",
+                using (var dialog = new OpenFileDialog { Filter = "支持的会话文件|*.zip;*.xts;*.xsh;*.xml;*.mxtsessions;*.mobaconf|" +
+                    Program.DisplayName + " 会话包 (*.zip)|*.zip|Xshell 备份或会话 (*.xts;*.xsh)|*.xts;*.xsh|" +
+                    "SecureCRT 导出 (*.xml)|*.xml|MobaXterm 导出 (*.mxtsessions;*.mobaconf)|*.mxtsessions;*.mobaconf",
                     Title = "选择要导入的会话包", CheckFileExists = true, RestoreDirectory = true })
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
@@ -573,25 +574,22 @@ namespace SuperTerm
                 {
                     if (archive == null || IsDisposed) return;
                     var incoming = archive.Catalog;
+                    int unreadable = archive.SkippedXshellSessions;
                     if (incoming.Sessions.Count == 0 && incoming.Folders.Count == 0)
                     {
-                        status.Text = "此会话包为空。";
+                        status.Text = unreadable > 0 ? "未找到可导入会话，跳过 " + unreadable + " 个条目。" : "此会话包为空。";
                         return;
                     }
                     int conflicts = SessionCatalogExchange.CountConflicts(store.Load(), incoming);
                     string detail = incoming.Sessions.Count + " 个会话、" + incoming.Folders.Count + " 个目录，" + conflicts + " 个会话重复";
-                    int unreadable = archive.SkippedXshellSessions;
-                    bool xshell = !Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase);
+                    bool external = !Path.GetExtension(path).Equals(".zip", StringComparison.OrdinalIgnoreCase);
+                    string note = unreadable != 0 ? "将跳过 " + unreadable + " 个不支持或无效的会话" : "";
+                    if (external) note += (note.Length == 0 ? "" : " · ") + "导入连接参数";
                     SessionImportMode mode;
-                    using (var choices = Ui.Choice("合并并跳过重复会话", "合并并覆盖重复会话", "整批另存到新目录"))
-                    using (var options = new FolderDialog("导入会话", detail, choices, "导入"))
+                    using (var options = new SessionImportPreview(incoming, detail, conflicts, note))
                     {
-                        if (unreadable != 0) options.ShowError("将跳过 " + unreadable + " 个无法读取或不受支持的 Xshell 会话。", Ui.Muted);
-                        else if (xshell) options.ShowError("导入 Xshell 连接参数。首次连接可选择保存服务器密码。", Ui.Muted);
-                        choices.AccessibleName = "会话导入方式";
-                        choices.SelectedIndex = conflicts == 0 ? 0 : 2;
                         if (options.ShowDialog(this) != DialogResult.OK) return;
-                        mode = (SessionImportMode)choices.SelectedIndex;
+                        mode = options.Mode;
                     }
                     SessionImportResult result = null;
                     status.Text = "正在导入会话…";
@@ -621,6 +619,8 @@ namespace SuperTerm
         private async Task<SessionArchive> OpenSessionArchive(Stream stream, string path)
         {
             string extension = Path.GetExtension(path);
+            if (new[] { ".xml", ".mxtsessions", ".mobaconf" }.Contains(extension, StringComparer.OrdinalIgnoreCase))
+                return await Task.Run(() => ExternalSessionImport.Read(stream, extension));
             bool single = extension.Equals(".xsh", StringComparison.OrdinalIgnoreCase);
             bool xshell = single || extension.Equals(".xts", StringComparison.OrdinalIgnoreCase);
             Func<string, SessionArchive> read = password => xshell ? XshellSessionImport.Read(stream, path, password) :

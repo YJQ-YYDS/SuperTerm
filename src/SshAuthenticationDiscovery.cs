@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Net.Sockets;
 using System.Threading;
@@ -10,6 +11,8 @@ namespace SuperTerm
 {
     internal static class SshAuthenticationDiscovery
     {
+        public const string Interactive = "交互认证";
+
         private sealed class AdvertisedMethod : AuthenticationMethod
         {
             private readonly string name;
@@ -32,7 +35,8 @@ namespace SuperTerm
             using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             using (var password = new AdvertisedMethod(user, "password"))
             using (var key = new AdvertisedMethod(user, "publickey"))
-            using (var client = new SshClient(new ConnectionInfo(host, port, user, password, key)
+            using (var interactive = new AdvertisedMethod(user, "keyboard-interactive"))
+            using (var client = new SshClient(new ConnectionInfo(host, port, user, password, key, interactive)
                 { Timeout = TimeSpan.FromSeconds(3) }))
             {
                 timeout.CancelAfter(3000);
@@ -41,10 +45,11 @@ namespace SuperTerm
                 try { await client.ConnectAsync(timeout.Token).ConfigureAwait(false); }
                 catch (SshAuthenticationException)
                 {
-                    if (password.Offered && key.Offered) return new[] { "密码", "私钥" };
-                    if (password.Offered) return new[] { "密码" };
-                    if (key.Offered) return new[] { "私钥" };
-                    return new string[0];
+                    var offered = new List<string>();
+                    if (password.Offered) offered.Add("密码");
+                    if (key.Offered) offered.Add("私钥");
+                    if (interactive.Offered) offered.Add(Interactive);
+                    return offered.ToArray();
                 }
                 catch (OperationCanceledException) { }
                 catch (ObjectDisposedException) { } // The .NET Framework socket can close while cancellation unwinds.

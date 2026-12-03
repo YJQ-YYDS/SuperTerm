@@ -79,8 +79,8 @@ namespace SuperTerm
             int previousPort = SessionProfile.DefaultPort(Profile.Protocol);
             Func<NetworkProtocol> selectedProtocol = () => protocol.SelectedIndex < 2 ? NetworkProtocol.Ssh :
                 (NetworkProtocol)(protocol.SelectedIndex - 1);
-            var auth = Ui.Choice("密码", "私钥");
-            auth.SelectedIndex = String.IsNullOrEmpty(Profile.KeyPath) ? 0 : 1;
+            var auth = Ui.Choice("密码", "私钥", SshAuthenticationDiscovery.Interactive);
+            auth.SelectedIndex = Profile.KeyboardInteractive ? 2 : String.IsNullOrEmpty(Profile.KeyPath) ? 0 : 1;
             var keyRow = new PrivateKeyPicker(Profile.KeyPath);
             var keyMode = Ui.Choice("有私钥口令", "无私钥口令");
             keyMode.AccessibleName = "私钥口令设置";
@@ -127,7 +127,7 @@ namespace SuperTerm
                 bool anonymous = ftp && anonymousFtp.Checked;
                 bool ssh = !serial && transport != NetworkProtocol.Telnet && !ftp;
                 bool selected = ssh && auth.SelectedIndex == 1;
-                bool showPassword = !anonymous && !selected && (ftp || ssh);
+                bool showPassword = !anonymous && (ftp || (ssh && !selected));
                 sshFields[2].Visible = !serial && !telnet && !anonymous;
                 labels[2].Visible = telnet || sshFields[2].Visible;
                 telnetEncoding.Visible = telnet;
@@ -216,6 +216,7 @@ namespace SuperTerm
                         telnetEncoding.SelectedIndex == 1 ? "GB18030" : null;
                     Profile.FtpAnonymous = !Profile.IsSerial && Profile.Protocol == NetworkProtocol.Ftp && anonymousFtp.Checked;
                     Profile.SkipHostKeyPrompt = !Profile.IsSerial && Profile.UsesSsh && skipHostKey.Checked;
+                    Profile.KeyboardInteractive = !Profile.IsSerial && Profile.UsesSsh && auth.SelectedIndex == 2;
                     if (Profile.IsSerial)
                     {
                         Profile.KeyPath = "";
@@ -321,10 +322,12 @@ namespace SuperTerm
             layout.SetColumnSpan(destination, 2);
 
             var user = new TextBox { Text = profile.User ?? "", MaxLength = 128, AccessibleName = "用户名" };
-            var method = Ui.Choice("密码", "私钥");
+            string[] methods = { "密码", "私钥", SshAuthenticationDiscovery.Interactive };
+            var method = Ui.Choice(methods);
             method.AccessibleName = "认证方式";
-            method.SelectedIndex = String.IsNullOrWhiteSpace(profile.KeyPath) ? 0 : 1;
+            method.SelectedIndex = profile.KeyboardInteractive ? 2 : String.IsNullOrWhiteSpace(profile.KeyPath) ? 0 : 1;
             Func<bool> usesKey = () => profile.UsesSsh && Equals(method.SelectedItem, "私钥");
+            Func<bool> interactive = () => profile.UsesSsh && Equals(method.SelectedItem, SshAuthenticationDiscovery.Interactive);
             bool updatingMethods = false;
             var keyRow = new PrivateKeyPicker(profile.KeyPath, true);
             keyRow.KeyChanged += delegate { secret.Clear(); };
@@ -337,7 +340,8 @@ namespace SuperTerm
             keyRow.Anchor = AnchorStyles.Left | AnchorStyles.Right;
             layout.Controls.Add(keyRow, 1, 4);
             layout.Controls.Add(secretLabel, 0, 5);
-            layout.Controls.Add(new DialogField(secret), 1, 5);
+            var secretField = new DialogField(secret);
+            layout.Controls.Add(secretField, 1, 5);
             layout.Controls.Add(remember, 1, 6);
             remember.AccessibleDescription = "仅在此会话连接成功后，加密保存到当前 Windows 用户的 SuperTerm 设置。";
             var error = Ui.Label("", Ui.Red);
@@ -349,10 +353,12 @@ namespace SuperTerm
             {
                 bool useKey = usesKey();
                 keyLabel.Visible = keyRow.Visible = useKey;
-                remember.Visible = offerPasswordSave && !useKey;
+                secretLabel.Visible = secretField.Visible = !interactive();
+                remember.Visible = offerPasswordSave && !useKey && !interactive();
                 secretLabel.Text = useKey ? "口令（可空）" : "密码";
                 secret.AccessibleName = secretLabel.Text;
-                error.Text = "";
+                error.Text = interactive() ? "连接后按服务器提示输入密码或验证码。" : "";
+                error.ForeColor = interactive() ? Ui.Muted : Ui.Red;
             };
             method.SelectedIndexChanged += delegate { if (!updatingMethods) { secret.Clear(); update(); } };
             update();
@@ -366,7 +372,9 @@ namespace SuperTerm
                 try
                 {
                     Profile.User = user.Text.Trim();
+                    if (Profile.User.Length == 0) throw new InvalidDataException("请输入用户名。");
                     Profile.KeyPath = usesKey() ? keyRow.Value : "";
+                    Profile.KeyboardInteractive = interactive();
                     Profile.KeyWithoutPassphrase = false;
                     Profile.ProtectedKeyPassphrase = null;
                     Profile.ProtectedPassword = null;
@@ -377,7 +385,7 @@ namespace SuperTerm
                     Profile.Validate();
                     DialogResult = DialogResult.OK;
                 }
-                catch (InvalidDataException invalid) { error.Text = invalid.Message; }
+                catch (InvalidDataException invalid) { error.ForeColor = Ui.Red; error.Text = invalid.Message; }
             };
             cancel.DialogResult = DialogResult.Cancel;
             commands.Controls.AddRange(new Control[] { okay, cancel });
@@ -390,9 +398,10 @@ namespace SuperTerm
             {
                 if (String.IsNullOrWhiteSpace(user.Text)) user.Focus();
                 else if (usesKey() && !PrivateKeyStore.Exists(keyRow.Value)) keyRow.SelectNextControl(null, true, true, true, false);
+                else if (interactive()) okay.Focus();
                 else secret.Focus();
             };
-            if (detectSshMethods && profile.Protocol == NetworkProtocol.Ssh)
+            if (detectSshMethods && profile.UsesSsh)
             {
                 var debounce = new Timer { Interval = 300 };
                 CancellationTokenSource discovery = null;
@@ -412,7 +421,7 @@ namespace SuperTerm
                     update();
                     method.Enabled = method.Items.Count > 1;
                     okay.Enabled = method.Items.Count != 0;
-                    if (!okay.Enabled) error.Text = "服务器未提供密码或私钥认证。";
+                    if (!okay.Enabled) error.Text = "服务器未提供 SuperTerm 支持的 SSH 认证方式。";
                 };
                 Action detect = async delegate
                 {
@@ -426,7 +435,7 @@ namespace SuperTerm
                         string[] offered = await SshAuthenticationDiscovery.Detect(profile.Host, profile.Port, login, attempt.Token);
                         if (attempt.IsCancellationRequested || IsDisposed) return;
                         discovery = null;
-                        applyMethods(offered ?? new[] { "密码", "私钥" });
+                        applyMethods(offered ?? methods);
                         if (usesKey() && !user.Focused && !PrivateKeyStore.Exists(keyRow.Value))
                             keyRow.SelectNextControl(null, true, true, true, false);
                     }
@@ -436,7 +445,7 @@ namespace SuperTerm
                 {
                     if (discovery != null) { discovery.Cancel(); discovery = null; }
                     debounce.Stop();
-                    if (!validLogin(user.Text.Trim())) applyMethods(new[] { "密码", "私钥" });
+                    if (!validLogin(user.Text.Trim())) applyMethods(methods);
                     else
                     {
                         okay.Enabled = false;

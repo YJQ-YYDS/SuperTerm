@@ -2,6 +2,7 @@ using System;
 using System.Drawing;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Windows.Forms;
 
 namespace SuperTerm
@@ -13,14 +14,14 @@ namespace SuperTerm
         public CommandShortcutEditor(CommandShortcut current) : base(false)
         {
             Text = current == null ? "添加快捷命令" : "编辑快捷命令";
-            ClientSize = new Size(595, 274);
+            ClientSize = new Size(625, 310);
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 6,
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 7,
                 Padding = new Padding(16, 0, 16, 12) };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 48, 47, 47, 34, 36 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            foreach (int height in new[] { 48, 47, 47, 34, 34, 41 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             var caption = Caption(Text, false);
             layout.Controls.Add(caption, 0, 0);
@@ -28,19 +29,42 @@ namespace SuperTerm
             var name = new TextBox { Text = current == null ? "" : current.Name, MaxLength = CommandShortcut.NameLimit, AccessibleName = "名称（可留空）" };
             var command = new TextBox { Text = current == null ? "" : current.Command, MaxLength = CommandShortcut.CommandLimit, AccessibleName = "命令内容" };
             SettingsWindow.AddRow(layout, 1, "名称（可留空）", new DialogField(name));
-            SettingsWindow.AddRow(layout, 2, "命令", new DialogField(command));
+            var contentLabel = Ui.Label("命令", Ui.Muted);
+            contentLabel.Anchor = AnchorStyles.Left;
+            layout.Controls.Add(contentLabel, 0, 2);
+            layout.Controls.Add(new DialogField(command), 1, 2);
             var autoExecute = new ThemeCheck { Text = "点击后自动执行（免回车）",
                 Checked = current != null && current.AutoExecute, Height = 30, Anchor = AnchorStyles.Left | AnchorStyles.Right };
             layout.Controls.Add(autoExecute, 1, 3);
+            var authentication = new ThemeCheck { Text = "用于密码认证", Checked = current != null && current.ForAuthentication,
+                Height = 30, Anchor = AnchorStyles.Left | AnchorStyles.Right };
+            layout.Controls.Add(authentication, 1, 4);
             var hint = Ui.Label("", Ui.Muted);
-            hint.Anchor = AnchorStyles.Left;
-            layout.Controls.Add(hint, 1, 4);
+            hint.Dock = DockStyle.Fill;
+            hint.AutoSize = false;
+            layout.Controls.Add(hint, 1, 5);
             Action describe = delegate
             {
-                hint.Text = autoExecute.Checked ? "点击快捷命令后发送命令并按回车。" : "点击快捷命令后填入终端，按回车执行。";
+                bool passwordMode = authentication.Checked;
+                contentLabel.Text = command.AccessibleName = passwordMode ? "密码" : "命令内容";
+                command.UseSystemPasswordChar = passwordMode;
+                autoExecute.Enabled = !passwordMode;
+                hint.Text = passwordMode ? "识别到密码提示时自动填入并提交。密码仅保存在当前 Windows 账户。" :
+                    autoExecute.Checked ? "点击快捷命令后发送命令并按回车。" : "点击快捷命令后填入终端，按回车执行。";
+                if (passwordMode && current != null && current.ForAuthentication && command.TextLength == 0)
+                    hint.Text = "密码留空可保留原密码。点击快捷项可在终端密码提示处自动提交。";
                 hint.ForeColor = Ui.Muted;
             };
             autoExecute.CheckedChanged += delegate { describe(); };
+            authentication.CheckedChanged += delegate
+            {
+                if (!authentication.Checked)
+                {
+                    command.Clear();
+                    autoExecute.Checked = false;
+                }
+                describe();
+            };
             command.TextChanged += delegate { describe(); };
             describe();
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
@@ -49,11 +73,21 @@ namespace SuperTerm
             save.Size = cancel.Size = new Size(86, 32);
             save.Click += delegate
             {
+                bool passwordMode = authentication.Checked;
                 var value = new CommandShortcut { Id = current == null ? Guid.NewGuid() : current.Id,
-                    Name = name.Text.Trim(), Command = command.Text, AutoExecute = autoExecute.Checked };
+                    Name = name.Text.Trim(), Command = passwordMode ? "" : command.Text, AutoExecute = !passwordMode && autoExecute.Checked };
+                if (passwordMode)
+                {
+                    if (command.TextLength == 0 && current != null) value.ProtectedPassword = current.ProtectedPassword;
+                    else if (command.TextLength != 0 && CommandShortcut.IsSingleLine(command.Text))
+                    {
+                        try { value.SavePassword(command.Text); }
+                        catch (CryptographicException) { hint.Text = "当前 Windows 账户无法加密密码。"; hint.ForeColor = Ui.Red; return; }
+                    }
+                }
                 if (!value.IsValid())
                 {
-                    hint.Text = "请输入一行命令。";
+                    hint.Text = passwordMode ? "请输入一行密码。" : "请输入一行命令。";
                     hint.ForeColor = Ui.Red;
                     command.Focus();
                     return;
@@ -63,7 +97,7 @@ namespace SuperTerm
             };
             cancel.DialogResult = DialogResult.Cancel;
             buttons.Controls.AddRange(new Control[] { save, cancel });
-            layout.Controls.Add(buttons, 1, 5);
+            layout.Controls.Add(buttons, 1, 6);
             Controls.Add(layout);
             AcceptButton = save;
             CancelButton = cancel;
@@ -185,7 +219,7 @@ namespace SuperTerm
                 edit.Enabled = delete.Enabled = index >= 0;
                 up.Enabled = index > 0;
                 down.Enabled = index >= 0 && index < list.Items.Count - 1;
-                export.Enabled = entries.Length != 0;
+                export.Enabled = entries.Any(entry => !entry.ForAuthentication);
             };
             list.SelectedIndexChanged += delegate { updateActions(); };
             layout.Controls.Add(listFrame, 0, 3);
@@ -248,7 +282,7 @@ namespace SuperTerm
         private void RefreshList(Guid? selection)
         {
             string query = search.Text.Trim();
-            var filtered = entries.Where(entry => entry.Name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
+            var filtered = entries.Where(entry => entry.Title.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
                 entry.Command.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
             list.BeginUpdate();
             try
@@ -256,7 +290,8 @@ namespace SuperTerm
                 list.Items.Clear();
                 foreach (var entry in filtered)
                 {
-                    var row = new ListViewItem(new[] { entry.Title, entry.Command }) { Tag = entry, ToolTipText = entry.Title };
+                    var row = new ListViewItem(new[] { entry.Title, entry.ForAuthentication ? "密码认证 · 自动提交" : entry.Command })
+                        { Tag = entry, ToolTipText = entry.Title };
                     if (list.Items.Count % 2 != 0) row.BackColor = Ui.Shell;
                     list.Items.Add(row);
                     if (entry.Id == selection) { row.Selected = true; row.EnsureVisible(); }
@@ -320,7 +355,7 @@ namespace SuperTerm
                 FileName = "SuperTerm-快捷命令.json", RestoreDirectory = true })
             {
                 if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                var snapshot = store.Load();
+                var snapshot = store.Exportable();
                 ProfileStore.WriteAtomically(dialog.FileName, file => CommandShortcutStore.Write(file, snapshot));
                 status.Text = "已导出 " + snapshot.Length + " 条快捷命令";
             }

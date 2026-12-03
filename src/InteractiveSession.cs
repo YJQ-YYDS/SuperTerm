@@ -2,8 +2,10 @@ using System;
 using System.Collections.Concurrent;
 using System.Drawing;
 using System.IO;
+using System.Linq;
 using System.Net.Sockets;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using Renci.SshNet;
 using Renci.SshNet.Common;
@@ -108,30 +110,150 @@ namespace SuperTerm
 
     internal sealed class SshAccess : IDisposable
     {
+        private sealed class LoginPassword : PasswordAuthenticationMethod
+        {
+            public bool Attempted { get; private set; }
+            public bool Rejected { get; private set; }
+
+            public LoginPassword(string username, string password) : base(username, password) { }
+
+            public override AuthenticationResult Authenticate(Session session)
+            {
+                Attempted = true;
+                var result = base.Authenticate(session);
+                Rejected = result == AuthenticationResult.Failure;
+                return result;
+            }
+        }
+
+        private sealed class InteractiveAuthentication : KeyboardInteractiveAuthenticationMethod
+        {
+            private static readonly Regex LoginPrompt = new Regex(
+                @"\A(?:(?:enter\s+)?(?:(?:your|login)\s+)?password|密码|(?:请)?输入(?:登录)?密码)\s*[:：]?\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            private readonly SshAccess access;
+            private readonly CancellationToken cancellationToken;
+            private CancellationToken promptToken;
+            private bool challengeReceived;
+            private bool extraChallenge;
+            public string LoginResponse { get; private set; }
+            public bool PasswordRejected { get; private set; }
+
+            public InteractiveAuthentication(SshAccess access, LoginPassword password, string secret, CancellationToken cancellationToken)
+                : base(access.profile.User)
+            {
+                this.access = access;
+                this.cancellationToken = cancellationToken;
+                AuthenticationPrompt += delegate(object sender, AuthenticationPromptEventArgs challenge)
+                {
+                    if (promptToken.IsCancellationRequested) throw new SshAuthenticationException("已取消 SSH 交互认证。");
+                    if (challenge.Prompts.Count == 0) return;
+                    bool firstChallenge = !challengeReceived;
+                    challengeReceived = true;
+                    var question = challenge.Prompts.Count == 1 ? challenge.Prompts.First() : null;
+                    bool asksPassword = question != null && !question.IsEchoed && LoginPrompt.IsMatch(question.Request.Trim());
+                    if (asksPassword && ((password != null && password.Rejected) || (!extraChallenge && LoginResponse != null)))
+                    {
+                        PasswordRejected = true;
+                        throw new SshAuthenticationException("SSH 登录密码未通过验证。");
+                    }
+                    if (asksPassword && firstChallenge && password != null && !password.Attempted && !String.IsNullOrEmpty(secret))
+                    {
+                        question.Response = LoginResponse = secret;
+                        return;
+                    }
+                    if (!asksPassword || !firstChallenge) extraChallenge = true;
+                    if (access.prompt == null || !access.prompt(access.profile, challenge, promptToken))
+                        throw new SshAuthenticationException("已取消 SSH 交互认证。");
+                    if (asksPassword && firstChallenge) LoginResponse = question.Response;
+                };
+            }
+
+            public override AuthenticationResult Authenticate(Session session)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                using (var promptDeadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+                {
+                    promptDeadline.CancelAfter(TimeSpan.FromSeconds(115));
+                    promptToken = promptDeadline.Token;
+                    TimeSpan previous = session.ConnectionInfo.Timeout;
+                    Interlocked.Increment(ref access.activeChallenges);
+                    try
+                    {
+                        session.ConnectionInfo.Timeout = TimeSpan.FromMinutes(2);
+                        var result = base.Authenticate(session);
+                        PasswordRejected = result == AuthenticationResult.Failure && LoginResponse != null && !extraChallenge;
+                        return result;
+                    }
+                    finally
+                    {
+                        session.ConnectionInfo.Timeout = previous;
+                        promptDeadline.Cancel();
+                        Interlocked.Decrement(ref access.activeChallenges);
+                    }
+                }
+            }
+        }
+
         private readonly SessionProfile profile;
         private readonly Func<string, string, bool> confirm;
+        private readonly Func<SessionProfile, AuthenticationPromptEventArgs, CancellationToken, bool> prompt;
+        private readonly Func<SessionProfile, int, CancellationToken, string> retryPassword;
         private readonly PrivateKeyFile key;
-        private readonly string secret;
+        private volatile string secret;
         private readonly object gate = new object();
         private string accepted;
         private int references = 1;
+        private int activeChallenges;
+
+        public bool AwaitingAuthentication { get { return Volatile.Read(ref activeChallenges) != 0; } }
+        public string VerifiedPassword { get { return secret ?? ""; } }
 
         public SshAccess(SessionProfile profile, string secret, Func<string, string, bool> confirm)
+            : this(profile, secret, confirm, null, null) { }
+
+        public SshAccess(SessionProfile profile, string secret, Func<string, string, bool> confirm,
+            Func<SessionProfile, AuthenticationPromptEventArgs, CancellationToken, bool> prompt,
+            Func<SessionProfile, int, CancellationToken, string> retryPassword)
         {
             this.profile = profile.Copy();
             this.confirm = confirm;
+            this.prompt = prompt;
+            this.retryPassword = retryPassword;
             if (String.IsNullOrEmpty(profile.KeyPath))
                 this.secret = secret;
             else
                 key = PrivateKeyStore.Open(profile.KeyPath, secret);
         }
 
-        private ConnectionInfo Connection()
+        private T ConnectWithAuthentication<T>(Func<ConnectionInfo, T> create, CancellationToken cancellationToken) where T : BaseClient
         {
-            AuthenticationMethod method = key == null
-                ? (AuthenticationMethod)new PasswordAuthenticationMethod(profile.User, secret)
-                : new PrivateKeyAuthenticationMethod(profile.User, key);
-            return new ConnectionInfo(profile.Host, profile.Port, profile.User, method) { Timeout = TimeSpan.FromSeconds(12) };
+            const int maxAttempts = 3;
+            string candidate = secret;
+            for (int attempt = 1; ; attempt++)
+            {
+                var password = key == null ? new LoginPassword(profile.User, candidate) : null;
+                AuthenticationMethod method = (AuthenticationMethod)password ?? new PrivateKeyAuthenticationMethod(profile.User, key);
+                var interactive = new InteractiveAuthentication(this, password, candidate, cancellationToken);
+                AuthenticationMethod[] methods = profile.KeyboardInteractive ? new AuthenticationMethod[] { interactive } : new[] { method, interactive };
+                var info = new ConnectionInfo(profile.Host, profile.Port, profile.User, methods) { Timeout = TimeSpan.FromSeconds(12) };
+                try
+                {
+                    var client = Connect(create(info), cancellationToken);
+                    if (password != null) secret = interactive.LoginResponse ?? candidate;
+                    return client;
+                }
+                catch (SshAuthenticationException)
+                {
+                    if (retryPassword == null || password == null || !(password.Rejected || interactive.PasswordRejected)) throw;
+                    if (attempt >= maxAttempts) throw new SshAuthenticationException("密码认证已失败 3 次。");
+                    Interlocked.Increment(ref activeChallenges);
+                    try { candidate = retryPassword(profile, maxAttempts - attempt, cancellationToken); }
+                    finally { Interlocked.Decrement(ref activeChallenges); }
+                    if (candidate == null || cancellationToken.IsCancellationRequested)
+                        throw new SshAuthenticationException("已取消 SSH 密码认证。");
+                }
+            }
         }
 
         private void Verify(object sender, HostKeyEventArgs args)
@@ -147,21 +269,12 @@ namespace SuperTerm
 
         public SshClient OpenShell()
         {
-            var client = new SshClient(Connection());
-            client.HostKeyReceived += Verify;
-            try { client.Connect(); return client; }
-            catch { client.Dispose(); throw; }
+            return OpenShell(CancellationToken.None);
         }
 
         public SshClient OpenShell(CancellationToken cancellationToken)
         {
-            var client = new SshClient(Connection());
-            client.HostKeyReceived += delegate(object sender, HostKeyEventArgs args)
-            {
-                if (!cancellationToken.IsCancellationRequested) Verify(sender, args);
-            };
-            try { client.ConnectAsync(cancellationToken).GetAwaiter().GetResult(); return client; }
-            catch { client.Dispose(); throw; }
+            return ConnectWithAuthentication(info => new SshClient(info), cancellationToken);
         }
 
         public SftpClient OpenSftp()
@@ -171,8 +284,7 @@ namespace SuperTerm
 
         public SftpClient OpenSftp(CancellationToken cancellationToken)
         {
-            var client = new SftpClient(Connection()) { OperationTimeout = TimeSpan.FromSeconds(30) };
-            return ConnectTransfer(client, cancellationToken);
+            return ConnectWithAuthentication(info => new SftpClient(info) { OperationTimeout = TimeSpan.FromSeconds(30) }, cancellationToken);
         }
 
         public ScpClient OpenScp()
@@ -182,11 +294,11 @@ namespace SuperTerm
 
         public ScpClient OpenScp(CancellationToken cancellationToken)
         {
-            var client = new ScpClient(Connection(), RemotePathTransformation.ShellQuote) { OperationTimeout = TimeSpan.FromSeconds(30) };
-            return ConnectTransfer(client, cancellationToken);
+            return ConnectWithAuthentication(info => new ScpClient(info, RemotePathTransformation.ShellQuote)
+                { OperationTimeout = TimeSpan.FromSeconds(30) }, cancellationToken);
         }
 
-        private T ConnectTransfer<T>(T client, CancellationToken cancellationToken) where T : BaseClient
+        private T Connect<T>(T client, CancellationToken cancellationToken) where T : BaseClient
         {
             client.HostKeyReceived += delegate(object sender, HostKeyEventArgs args)
             {
@@ -223,6 +335,7 @@ namespace SuperTerm
         private volatile bool closed;
         public volatile bool Authenticated;
         public bool AuthenticationRejected { get; private set; }
+        public bool AwaitingAuthentication { get { return access.AwaitingAuthentication; } }
 
         public SshTerminal(SshAccess access) { this.access = access; }
 

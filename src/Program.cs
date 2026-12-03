@@ -22,7 +22,7 @@ namespace SuperTerm
     internal static class Program
     {
         public const string DisplayName = "SuperTerm";
-        public const string Version = "1.4.12";
+        public const string Version = "1.4.15";
         public static readonly bool IsAdministrator = HasAdministratorToken();
 
         private static bool HasAdministratorToken()
@@ -118,6 +118,7 @@ namespace SuperTerm
         private readonly Label connection = Ui.Label("", Ui.Muted);
         private Action<bool> setSidebarCollapsed;
         private Action<bool> setOpenConsoleHidden;
+        private Action<bool> setMfaHidden;
         private Action updateQuickHintVisibility;
         private Task<Dictionary<LocalTerminal, LocalShell>> localShellScan;
         private int? nextLocalShellScan;
@@ -169,7 +170,7 @@ namespace SuperTerm
             var command = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1,
                 Margin = Padding.Empty, Padding = new Padding(10, 5, 10, 5), BackColor = Ui.Shell };
             command.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            command.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 76));
+            command.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             command.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             command.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 105));
             const float consoleWidth = 120, administratorWidth = 135;
@@ -177,7 +178,9 @@ namespace SuperTerm
             var administratorColumn = new ColumnStyle(SizeType.Absolute, administratorWidth);
             command.ColumnStyles.Add(consoleColumn);
             command.ColumnStyles.Add(administratorColumn);
-            var label = Ui.Label("快速命令", Ui.Muted);
+            var label = Ui.Label("快速命令", Ui.Ink);
+            label.Font = new Font(Font, FontStyle.Bold);
+            label.Margin = new Padding(3, 0, 10, 0);
             label.Anchor = AnchorStyles.Left;
             quick.AccessibleName = "快速命令";
             quick.AccessibleDescription = "例如 ssh root@192.168.1.1 22、sftp root@192.168.1.1，或者 ping 127.0.0.1";
@@ -186,7 +189,10 @@ namespace SuperTerm
                 if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Dispatch(); }
             };
             command.Controls.Add(label, 0, 0);
-            var commandField = new ThemeFrame { Dock = DockStyle.Fill, Padding = new Padding(8, 8, 8, 8), Margin = new Padding(3, 3, 4, 3) };
+            var commandField = new ThemeFrame { Dock = DockStyle.Fill, Padding = new Padding(9, 7, 9, 7),
+                Margin = new Padding(3, 2, 4, 2), Outline = ColorTranslator.FromHtml("#859AB4"), HighlightFocus = true };
+            quick.ForeColor = Ui.Ink;
+            quick.Font = new Font(Font.FontFamily, 10.5F);
             var commandHint = Ui.Label("", Ui.Muted);
             commandHint.AutoSize = false;
             commandHint.AutoEllipsis = true;
@@ -198,6 +204,7 @@ namespace SuperTerm
             commandField.Controls.Add(commandHint);
             updateQuickHintVisibility = delegate
             {
+                commandField.Invalidate();
                 quick.SetPlaceholder(commandHintsEnabled ? QuickCommandHint.Placeholder : "");
                 string example = commandHintsEnabled && quick.Focused ? QuickCommandHint.ForInput(quick.Text) : "";
                 commandHint.Text = example;
@@ -277,6 +284,11 @@ namespace SuperTerm
             };
             var newWindow = Ui.Button("新窗口", ButtonKind.Quiet, Glyph.NewWindow);
             newWindow.Click += delegate { OpenWindow(); };
+            var mfa = Ui.Button("MFA", ButtonKind.Secondary);
+            mfa.Size = new Size(TextRenderer.MeasureText(mfa.Text, Font).Width + 20, 30);
+            mfa.AccessibleName = "MFA 验证器";
+            hints.SetToolTip(mfa, "MFA 验证器");
+            mfa.Click += delegate { ShowMfa(mfa); };
             recent.Click += delegate { ShowRecentConnections(); };
             cancelArrangement.Visible = false;
             cancelArrangement.Click += delegate { CancelTabArrangement(); };
@@ -296,10 +308,20 @@ namespace SuperTerm
             }
             ApplyRecentConnectionCount(preferences.RecentConnectionCount);
             var actionBar = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
-            var rightActions = new Panel { Dock = DockStyle.Right, Width = newWindow.Width };
-            newWindow.Location = new Point(0, 3);
+            var rightActions = new Panel { Dock = DockStyle.Right, Width = newWindow.Width + mfa.Width + 4 };
+            mfa.Location = new Point(0, 3);
+            newWindow.Location = new Point(mfa.Width + 4, 3);
             newWindow.Anchor = AnchorStyles.Top | AnchorStyles.Right;
             rightActions.Controls.Add(newWindow);
+            rightActions.Controls.Add(mfa);
+            setMfaHidden = hidden =>
+            {
+                mfa.Visible = !hidden;
+                rightActions.Width = newWindow.Width + (hidden ? 0 : mfa.Width + Math.Max(4, mfa.Height * 4 / 30));
+                if (hidden)
+                    foreach (var popup in OwnedForms.OfType<MfaWindow>().ToArray()) popup.Close();
+            };
+            setMfaHidden(preferences.HideMfaButton);
             actionBar.Controls.Add(actions);
             actionBar.Controls.Add(rightActions);
             area.Controls.Add(actionBar, 0, 0);
@@ -439,16 +461,16 @@ namespace SuperTerm
                     StartRemote(profile, "", null, filesOnly);
                     return true;
                 }
-                if (profile.CanSavePassword)
+                if (!String.IsNullOrEmpty(profile.User) && profile.CanSavePassword)
                 {
                     string savedPassword = profile.LoadPassword();
-                    if (savedPassword.Length != 0)
+                    if (savedPassword.Length != 0 || profile.KeyboardInteractive)
                     {
                         StartRemote(profile, savedPassword, null, filesOnly);
                         return true;
                     }
                 }
-                if (PrivateKeyStore.Exists(profile.KeyPath))
+                if (!String.IsNullOrEmpty(profile.User) && PrivateKeyStore.Exists(profile.KeyPath))
                 {
                     string savedSecret = profile.LoadKeyPassphrase();
                     if (profile.KeyWithoutPassphrase || savedSecret.Length != 0)
@@ -468,12 +490,16 @@ namespace SuperTerm
             catch (Exception ex) { Warn(ex.Message); return false; }
         }
 
-        private Action CreatePasswordSave(SessionProfile original, CredentialDialog credentials)
+        private Action<string> CreatePasswordSave(SessionProfile original, CredentialDialog credentials)
         {
-            if (original == null || !credentials.RememberPassword || credentials.Secret.Length == 0) return null;
+            if (original == null || !credentials.RememberPassword) return null;
             var connected = credentials.Profile;
-            connected.SavePassword(credentials.Secret);
-            return () => SaveVerifiedPassword(original, connected);
+            return verified =>
+            {
+                if (String.IsNullOrEmpty(verified)) return;
+                connected.SavePassword(verified);
+                SaveVerifiedPassword(original, connected);
+            };
         }
 
         private void StartRemote(SessionProfile profile, string secret)
@@ -481,20 +507,23 @@ namespace SuperTerm
             StartRemote(profile, secret, null, false);
         }
 
-        private void StartRemote(SessionProfile profile, string secret, Action connected, bool filesOnly)
+        private void StartRemote(SessionProfile profile, string secret, Action<string> connected, bool filesOnly)
         {
             profile.Validate();
+            if (!profile.UsesAnonymousFtp && String.IsNullOrEmpty(profile.User))
+                throw new InvalidDataException("请输入用户名。");
             if (profile.Protocol == NetworkProtocol.Ftp)
             {
-                OpenStandaloneFiles(profile, new RemoteFiles(profile, secret), null, connected);
+                OpenStandaloneFiles(profile, new RemoteFiles(profile, secret), null, connected == null ? null : (Action)(() => connected(secret)));
                 return;
             }
-            var access = new SshAccess(profile, secret, ConfirmHost);
+            var access = new SshAccess(profile, secret, ConfirmHost, RequestSshChallenge, RequestSshPasswordRetry);
+            Action verified = connected == null ? null : (Action)(() => connected(access.VerifiedPassword));
             try
             {
                 if (profile.Protocol == NetworkProtocol.Ssh && !filesOnly)
-                    OpenProcess(profile.Name, new SshTerminal(access), access, profile).ConnectionVerified = connected;
-                else OpenStandaloneFiles(profile, new RemoteFiles(access, profile.Protocol == NetworkProtocol.Ssh), access, connected);
+                    OpenProcess(profile.Name, new SshTerminal(access), access, profile).ConnectionVerified = verified;
+                else OpenStandaloneFiles(profile, new RemoteFiles(access, profile.Protocol == NetworkProtocol.Ssh), access, verified);
             }
             catch { access.Dispose(); throw; }
         }
@@ -533,6 +562,60 @@ namespace SuperTerm
                 }
                 finally { confirmingHost = false; }
             }));
+        }
+
+        private bool RequestSshChallenge(SessionProfile profile, Renci.SshNet.Common.AuthenticationPromptEventArgs challenge,
+            System.Threading.CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested || IsDisposed || !IsHandleCreated) return false;
+            try
+            {
+                return (bool)Invoke(new Func<bool>(delegate
+                {
+                    if (closing || cancellationToken.IsCancellationRequested) return false;
+                    if (challenge.Prompts.Count == 0) return true;
+                    using (var dialog = new SshChallengeDialog(SshEndpoint(profile), challenge, cancellationToken))
+                        return dialog.ShowDialog(this) == DialogResult.OK;
+                }));
+            }
+            catch (InvalidOperationException)
+            {
+                if (closing || IsDisposed || !IsHandleCreated) return false;
+                throw;
+            }
+        }
+
+        private string RequestSshPasswordRetry(SessionProfile profile, int remaining, System.Threading.CancellationToken cancellationToken)
+        {
+            if (cancellationToken.IsCancellationRequested || IsDisposed || !IsHandleCreated) return null;
+            try
+            {
+                return (string)Invoke(new Func<string>(delegate
+                {
+                    if (closing || cancellationToken.IsCancellationRequested) return null;
+                    var input = new TextBox { UseSystemPasswordChar = true, MaxLength = 1024, AccessibleName = "SSH 密码" };
+                    using (var dialog = new FolderDialog("重新输入 SSH 密码", SshEndpoint(profile) + "   ·   剩余 " + remaining + " 次",
+                        new DialogField(input), "连接"))
+                    using (var check = new Timer { Interval = 150 })
+                    {
+                        dialog.ShowError("密码认证失败，请重新输入。", Ui.Muted);
+                        dialog.Submit = () =>
+                        {
+                            if (input.TextLength != 0) return true;
+                            dialog.ShowError("请输入密码。");
+                            return false;
+                        };
+                        check.Tick += delegate { if (cancellationToken.IsCancellationRequested) dialog.DialogResult = DialogResult.Cancel; };
+                        check.Start();
+                        return dialog.ShowDialog(this) == DialogResult.OK && !cancellationToken.IsCancellationRequested ? input.Text : null;
+                    }
+                }));
+            }
+            catch (InvalidOperationException)
+            {
+                if (closing || IsDisposed || !IsHandleCreated) return null;
+                throw;
+            }
         }
 
         private Workspace OpenLocal()
@@ -844,11 +927,16 @@ namespace SuperTerm
                         RestartProcess(workspace);
                     else if (workspace.Process.Finished && !workspace.Ended)
                         FinishInteractiveProcess(workspace, workspace.Process.Error);
-                    else if (!workspace.Local && !workspace.Closing && !workspace.Process.WasReady && !confirmingHost &&
-                        unchecked(Environment.TickCount - workspace.ConnectionStarted) >= 15000)
+                    else if (!workspace.Local && !workspace.Closing && !workspace.Process.WasReady)
                     {
-                        workspace.Process.Stop();
-                        FinishInteractiveProcess(workspace, "服务器在 15 秒内未完成连接。请检查地址、端口和网络。");
+                        var connectingSsh = workspace.Process as SshTerminal;
+                        if (confirmingHost || (connectingSsh != null && connectingSsh.AwaitingAuthentication))
+                            workspace.ConnectionStarted = Environment.TickCount;
+                        else if (unchecked(Environment.TickCount - workspace.ConnectionStarted) >= 15000)
+                        {
+                            workspace.Process.Stop();
+                            FinishInteractiveProcess(workspace, "服务器在 15 秒内未完成连接。请检查地址、端口和网络。");
+                        }
                     }
                 }
                 if (workspace.Closing && workspace.Idle)

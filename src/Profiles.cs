@@ -30,6 +30,7 @@ namespace SuperTerm
         [DataMember(EmitDefaultValue = false)] public string TelnetEncodingName;
         [DataMember] public string KeyPath = "";
         [DataMember(EmitDefaultValue = false)] public bool KeyWithoutPassphrase;
+        [DataMember(EmitDefaultValue = false)] public bool KeyboardInteractive;
         [DataMember(EmitDefaultValue = false)] public bool SkipHostKeyPrompt;
         [DataMember(EmitDefaultValue = false)] public byte[] ProtectedKeyPassphrase;
         [DataMember(EmitDefaultValue = false)] public byte[] ProtectedPassword;
@@ -112,6 +113,8 @@ namespace SuperTerm
                 throw new InvalidDataException("会话名称无效。");
             if (ProtectedPassword != null && (!CanSavePassword || ProtectedPassword.Length > 16384))
                 throw new InvalidDataException("会话密码设置无效。");
+            if (KeyboardInteractive && (IsSerial || !UsesSsh || !String.IsNullOrEmpty(KeyPath)))
+                throw new InvalidDataException("交互认证设置无效。");
             if (IsSerial)
             {
                 if (!Regex.IsMatch(ComPort ?? "", @"^COM[0-9]{1,5}$", RegexOptions.IgnoreCase) || Serial == null ||
@@ -127,7 +130,7 @@ namespace SuperTerm
                 Port < 1 || Port > 65535 ||
                 (Protocol == NetworkProtocol.Telnet && !String.IsNullOrEmpty(TelnetEncodingName) &&
                     TelnetEncodingName != "UTF-8" && TelnetEncodingName != "GB18030") ||
-                (Protocol != NetworkProtocol.Telnet && !UsesAnonymousFtp && (String.IsNullOrWhiteSpace(User) || User.Length > 128 ||
+                (Protocol != NetworkProtocol.Telnet && !UsesAnonymousFtp && (User == null || User.Length > 128 ||
                     User.Any(c => Char.IsWhiteSpace(c) || Char.IsControl(c) || c == '@'))) ||
                 (KeyPath != null && (KeyPath.Length > 2048 || KeyPath.Any(Char.IsControl))) ||
                 (ProtectedKeyPassphrase != null && (ProtectedKeyPassphrase.Length > 16384 || KeyWithoutPassphrase || String.IsNullOrEmpty(KeyPath))))
