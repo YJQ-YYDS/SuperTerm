@@ -1,0 +1,113 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
+using System.Threading;
+
+namespace SuperTerm
+{
+    [DataContract]
+    internal sealed class CommandShortcut
+    {
+        public const int NameLimit = 160, CommandLimit = 8192;
+        [DataMember] public Guid Id = Guid.NewGuid();
+        [DataMember] public string Name = "";
+        [DataMember] public string Command = "";
+        [DataMember(EmitDefaultValue = false)] public bool AutoExecute;
+
+        public string Title { get { return String.IsNullOrEmpty(Name) ? Command : Name; } }
+
+        public static bool IsSingleLine(string text)
+        {
+            return text != null && !text.Any(c => Char.IsControl(c) || c == '\u2028' || c == '\u2029');
+        }
+
+        public bool IsValid()
+        {
+            return Id != Guid.Empty && IsSingleLine(Name) && Name.Length <= NameLimit && IsSingleLine(Command) &&
+                Command.Length <= CommandLimit && !String.IsNullOrWhiteSpace(Command);
+        }
+    }
+
+    internal sealed class CommandShortcutStore
+    {
+        private readonly string path;
+
+        public CommandShortcutStore(string directory) { path = Path.Combine(directory, "command-shortcuts.json"); }
+
+        public CommandShortcut[] Load()
+        {
+            try
+            {
+                using (var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
+                    return Read(file);
+            }
+            catch (FileNotFoundException) { return new CommandShortcut[0]; }
+            catch (DirectoryNotFoundException) { return new CommandShortcut[0]; }
+        }
+
+        public void Update(Action<List<CommandShortcut>> edit)
+        {
+            using (var gate = new Mutex(false, @"Local\SuperTerm.CommandShortcuts"))
+            {
+                try
+                {
+                    if (!gate.WaitOne(TimeSpan.FromSeconds(1))) throw new IOException("快捷命令正在写入，请重试。");
+                }
+                catch (AbandonedMutexException) { }
+                try
+                {
+                    var entries = Load().ToList();
+                    edit(entries);
+                    ProfileStore.WriteAtomically(path, stream => Write(stream, entries.ToArray()));
+                }
+                finally { gate.ReleaseMutex(); }
+            }
+        }
+
+        public static CommandShortcut[] Read(Stream file)
+        {
+            var serializer = new DataContractJsonSerializer(typeof(CommandShortcut[]));
+            var entries = (CommandShortcut[])serializer.ReadObject(file);
+            if (entries == null || entries.Any(entry => entry == null || !entry.IsValid()) ||
+                entries.Select(entry => entry.Id).Distinct().Count() != entries.Length)
+                throw new InvalidDataException("快捷命令配置无效。");
+            return entries;
+        }
+
+        public static void Write(Stream file, CommandShortcut[] entries)
+        {
+            new DataContractJsonSerializer(typeof(CommandShortcut[])).WriteObject(file, entries);
+        }
+
+        public void Move(Guid id, Guid? anchor, bool after)
+        {
+            Update(entries =>
+            {
+                var entry = entries.Find(item => item.Id == id);
+                if (entry == null || anchor == id || (anchor.HasValue && !entries.Exists(item => item.Id == anchor))) return;
+                entries.Remove(entry);
+                int index = anchor.HasValue ? entries.FindIndex(item => item.Id == anchor) + (after ? 1 : 0) : entries.Count;
+                entries.Insert(index, entry);
+            });
+        }
+
+        public int Import(CommandShortcut[] imported)
+        {
+            int added = 0;
+            Update(entries =>
+            {
+                var existing = new HashSet<Tuple<string, string>>(entries.Select(entry => Tuple.Create(entry.Name, entry.Command)));
+                foreach (var item in imported)
+                {
+                    if (!existing.Add(Tuple.Create(item.Name, item.Command))) continue;
+                    entries.Add(new CommandShortcut { Name = item.Name, Command = item.Command, AutoExecute = item.AutoExecute });
+                    added++;
+                }
+            });
+            return added;
+        }
+    }
+}

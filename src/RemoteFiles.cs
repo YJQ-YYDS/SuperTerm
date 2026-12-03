@@ -1,0 +1,447 @@
+using System;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Net;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using Renci.SshNet;
+using Renci.SshNet.Sftp;
+
+namespace SuperTerm
+{
+    internal sealed partial class RemoteFiles
+    {
+        private readonly SshAccess ssh;
+        private readonly SessionProfile profile;
+        private readonly NetworkCredential ftpCredential;
+        private readonly bool browseScpOverSftp;
+
+        public RemoteFiles(SshAccess ssh, bool browseScpOverSftp)
+        {
+            this.ssh = ssh;
+            this.browseScpOverSftp = browseScpOverSftp;
+        }
+
+        public RemoteFiles(SessionProfile profile, string password)
+        {
+            this.profile = profile.Copy();
+            ftpCredential = profile.UsesAnonymousFtp
+                ? new NetworkCredential("anonymous", "anonymous@superterm.invalid")
+                : new NetworkCredential(profile.User, password);
+        }
+
+        public RemoteDirectory List(string directory, NetworkProtocol protocol)
+        {
+            return List(directory, protocol, CancellationToken.None);
+        }
+
+        public RemoteDirectory List(string directory, NetworkProtocol protocol, CancellationToken cancellation)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            if (protocol == NetworkProtocol.Ftp)
+            {
+                var path = NormalizePath(directory);
+                var request = FtpRequest(path, WebRequestMethods.Ftp.ListDirectoryDetails, true);
+                using (cancellation.Register(request.Abort))
+                using (var response = (FtpWebResponse)request.GetResponse())
+                using (var reader = new StreamReader(response.GetResponseStream(), Encoding.UTF8))
+                    return new RemoteDirectory(path, reader.ReadToEnd().Split(new[] { '\r', '\n' },
+                        StringSplitOptions.RemoveEmptyEntries).Select(line => ParseFtpLine(path, line))
+                        .Where(item => item != null).ToArray());
+            }
+            if (protocol == NetworkProtocol.Scp && !browseScpOverSftp)
+                return ListScp(directory, cancellation);
+            using (var sftp = ssh.OpenSftp(cancellation))
+            using (cancellation.Register(() =>
+            {
+                try { sftp.Disconnect(); }
+                catch (Exception) { }
+            }))
+            {
+                sftp.ChangeDirectory(String.IsNullOrWhiteSpace(directory) ? sftp.WorkingDirectory : directory);
+                return new RemoteDirectory(sftp.WorkingDirectory, sftp.ListDirectory(".")
+                    .Where(item => item.Name != "." && item.Name != "..")
+                    .Select(FromSftp).ToArray());
+            }
+        }
+
+        private static RemoteFile FromSftp(ISftpFile item)
+        {
+            string permissions = new string(new[] { item.IsDirectory ? 'd' : item.IsSymbolicLink ? 'l' : '-',
+                item.OwnerCanRead ? 'r' : '-', item.OwnerCanWrite ? 'w' : '-', item.OwnerCanExecute ? 'x' : '-',
+                item.GroupCanRead ? 'r' : '-', item.GroupCanWrite ? 'w' : '-', item.GroupCanExecute ? 'x' : '-',
+                item.OthersCanRead ? 'r' : '-', item.OthersCanWrite ? 'w' : '-', item.OthersCanExecute ? 'x' : '-' });
+            return new RemoteFile(item.Name, item.FullName, item.IsDirectory, item.Length, item.IsSymbolicLink)
+            {
+                Modified = item.LastWriteTimeUtc > Epoch ? (DateTime?)item.LastWriteTimeUtc : null,
+                Permissions = permissions,
+                Owner = item.UserId < 0 ? null : item.UserId.ToString(CultureInfo.InvariantCulture),
+                Group = item.GroupId < 0 ? null : item.GroupId.ToString(CultureInfo.InvariantCulture)
+            };
+        }
+
+        private static readonly DateTime Epoch = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        private RemoteDirectory ListScp(string directory, CancellationToken cancellation)
+        {
+            string go = String.IsNullOrEmpty(directory) ? "" : "cd " + Quote(directory.StartsWith("-", StringComparison.Ordinal) ? "./" + directory : directory) + " || exit 1; ";
+            const string list = "LC_ALL=C; export LC_ALL; printf '%s\\000' \"$PWD\"; " +
+                "if find . -prune -printf '' >/dev/null 2>&1; then " +
+                "find . ! -name . -prune \\( -type d -o -type l -o -type f \\) -printf '%y\\0%f\\0%s|%T@|%M|%U|%G\\0'; " +
+                "else fmt=; if stat -c '%s' . >/dev/null 2>&1; then fmt=gnu; elif stat -f '%z' . >/dev/null 2>&1; then fmt=bsd; fi; " +
+                "for f in .[!.]* ..?* *; do if [ -L \"$f\" ]; then t=l; elif [ -d \"$f\" ]; then t=d; elif [ -f \"$f\" ]; then t=f; else continue; fi; " +
+                "m=; case $fmt in gnu) m=$(stat -c '%s|%Y|%A|%u|%g' \"./$f\" 2>/dev/null) || m=;; " +
+                "bsd) m=$(stat -f '%z|%m|%Sp|%u|%g' \"./$f\" 2>/dev/null) || m=;; esac; " +
+                "printf '%s\\000%s\\000%s\\000' \"$t\" \"$f\" \"$m\"; done; fi";
+            using (var client = ssh.OpenShell(cancellation))
+            using (var command = client.CreateCommand(go + list, Encoding.UTF8))
+            {
+                command.CommandTimeout = TimeSpan.FromSeconds(20);
+                command.ExecuteAsync(cancellation).GetAwaiter().GetResult();
+                string output = command.Result;
+                if (command.ExitStatus != 0) throw new IOException(String.IsNullOrWhiteSpace(command.Error) ? "服务器无法读取此目录。" : command.Error.Trim());
+                var fields = output.Split('\0');
+                if (fields.Length < 2 || (fields.Length - 2) % 3 != 0 || fields[fields.Length - 1] != "" ||
+                    !fields[0].StartsWith("/", StringComparison.Ordinal))
+                    throw new IOException("SCP 服务器未返回可识别的目录。");
+                var entries = new RemoteFile[(fields.Length - 2) / 3];
+                for (int index = 0; index < entries.Length; index++)
+                {
+                    int start = 1 + index * 3;
+                    string type = fields[start], name = fields[start + 1];
+                    if ((type != "d" && type != "l" && type != "f") || name.Length == 0 || name.IndexOf('/') >= 0 || name == "." || name == "..")
+                        throw new IOException("SCP 服务器返回了无效的目录项目。");
+                    var metadata = fields[start + 2].Split('|');
+                    long length;
+                    if (!Int64.TryParse(metadata[0], NumberStyles.None, CultureInfo.InvariantCulture, out length)) length = -1;
+                    var entry = new RemoteFile(name, Join(fields[0], name), type == "d", length, type == "l");
+                    if (metadata.Length == 5)
+                    {
+                        double seconds;
+                        if (Double.TryParse(metadata[1], NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint,
+                            CultureInfo.InvariantCulture, out seconds) && seconds >= -62135596800d && seconds < 253402300799d)
+                            entry.Modified = Epoch.AddSeconds(seconds);
+                        entry.Permissions = metadata[2];
+                        entry.Owner = metadata[3];
+                        entry.Group = metadata[4];
+                    }
+                    entries[index] = entry;
+                }
+                return new RemoteDirectory(fields[0], entries);
+            }
+        }
+
+        public void Upload(string[] localPaths, string remoteDirectory, NetworkProtocol protocol)
+        {
+            Upload(localPaths, remoteDirectory, protocol, null, CancellationToken.None);
+        }
+
+        public void Upload(string[] localPaths, string remoteDirectory, NetworkProtocol protocol, Action<long, long> progress,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (protocol == NetworkProtocol.Sftp)
+            {
+                using (var client = ssh.OpenSftp(cancellationToken))
+                {
+                    if (localPaths.Any(local => client.Exists(Join(remoteDirectory, Path.GetFileName(local)))))
+                        throw new IOException("对端目录已有同名文件，请更换文件名或目标目录。");
+                    foreach (string local in localPaths)
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        string target = Join(remoteDirectory, Path.GetFileName(local));
+                        string staging = UploadTemporaryPath(remoteDirectory);
+                        try
+                        {
+                            using (var stream = File.OpenRead(local))
+                            {
+                                long length = stream.Length;
+                                if (progress != null) progress(0, length);
+                                var report = progress == null ? null : new TransferProgress<UploadFileProgressReport>(
+                                    change => progress((long)change.TotalBytesUploaded, length));
+                                client.UploadFileAsync(stream, staging, false, report, cancellationToken).GetAwaiter().GetResult();
+                                if (progress != null) progress(length, length);
+                            }
+                            cancellationToken.ThrowIfCancellationRequested();
+                            client.RenameFile(staging, target);
+                        }
+                        catch
+                        {
+                            try { if (client.IsConnected && client.Exists(staging)) client.DeleteFile(staging); }
+                            catch (Exception) { /* A lost connection can leave the temporary name on the server. */ }
+                            throw;
+                        }
+                    }
+                }
+                return;
+            }
+
+            var files = List(remoteDirectory, protocol);
+            if (localPaths.Any(local => files.Files.Any(remote => String.Equals(remote.Name, Path.GetFileName(local),
+                protocol == NetworkProtocol.Ftp ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))))
+                throw new IOException("对端目录已有同名文件，请更换文件名或目标目录。");
+            if (protocol == NetworkProtocol.Scp && localPaths.Any(path => Path.GetFileName(path).Any(Char.IsControl)))
+                throw new IOException("SCP 文件名不能包含控制字符。");
+
+            foreach (var local in localPaths)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                string name = Path.GetFileName(local), staging = UploadTemporaryPath(remoteDirectory);
+                try
+                {
+                    using (var stream = File.OpenRead(local))
+                    {
+                        if (progress != null) progress(0, stream.Length);
+                        if (protocol == NetworkProtocol.Scp)
+                        {
+                            using (var client = ssh.OpenScp(cancellationToken))
+                            using (cancellationToken.Register(() => InterruptScp(client)))
+                            {
+                                if (progress != null) client.Uploading += (sender, change) => progress(change.Uploaded, change.Size);
+                                client.Upload(stream, staging);
+                            }
+                        }
+                        else
+                        {
+                            var request = FtpRequest(staging, WebRequestMethods.Ftp.UploadFile, false);
+                            request.ContentLength = stream.Length;
+                            using (cancellationToken.Register(request.Abort))
+                            {
+                                using (var destination = request.GetRequestStream()) CopyTransfer(stream, destination, stream.Length, progress);
+                                using (request.GetResponse()) { }
+                            }
+                        }
+                    }
+                    cancellationToken.ThrowIfCancellationRequested();
+                    EnsureAvailable(remoteDirectory, name, protocol);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    Move(staging, Join(remoteDirectory, name), protocol, false);
+                }
+                catch
+                {
+                    try { Delete(new RemoteFile("", staging, false, -1, false), protocol); }
+                    catch (Exception) { /* Preserve the original transfer error. */ }
+                    throw;
+                }
+            }
+        }
+
+        private static string UploadTemporaryPath(string directory)
+        {
+            return Join(directory, ".superterm-upload-" + Guid.NewGuid().ToString("N") + ".part");
+        }
+
+        public void Download(string path, Stream destination, NetworkProtocol protocol)
+        {
+            Download(path, destination, protocol, null, CancellationToken.None);
+        }
+
+        public void Download(string path, Stream destination, NetworkProtocol protocol, Action<long, long> progress,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (protocol == NetworkProtocol.Scp)
+            {
+                if (path.Any(Char.IsControl)) throw new IOException("SCP 文件名不能包含控制字符。");
+                using (var client = ssh.OpenScp(cancellationToken))
+                using (cancellationToken.Register(() => InterruptScp(client)))
+                {
+                    if (progress != null) client.Downloading += (sender, change) => progress(change.Downloaded, change.Size);
+                    client.Download(path, destination);
+                }
+            }
+            else if (protocol == NetworkProtocol.Sftp)
+                using (var client = ssh.OpenSftp(cancellationToken))
+                {
+                    var report = progress == null ? null : new TransferProgress<DownloadFileProgressReport>(
+                        change => progress((long)change.TotalBytesDownloaded, -1));
+                    client.DownloadFileAsync(path, destination, report, cancellationToken).GetAwaiter().GetResult();
+                }
+            else
+            {
+                var request = FtpRequest(path, WebRequestMethods.Ftp.DownloadFile, false);
+                using (cancellationToken.Register(request.Abort))
+                using (var response = (FtpWebResponse)request.GetResponse())
+                using (var source = response.GetResponseStream())
+                    CopyTransfer(source, destination, response.ContentLength > 0 ? response.ContentLength : -1, progress);
+            }
+        }
+
+        private static void InterruptScp(ScpClient client)
+        {
+            try { client.Disconnect(); }
+            catch (Exception) { /* The transfer also observes cancellation after the channel closes. */ }
+        }
+
+        private sealed class TransferProgress<T> : IProgress<T>
+        {
+            private readonly Action<T> report;
+            public TransferProgress(Action<T> report) { this.report = report; }
+            public void Report(T value) { report(value); }
+        }
+
+        private static void CopyTransfer(Stream source, Stream destination, long length, Action<long, long> progress)
+        {
+            if (progress == null) { source.CopyTo(destination); return; }
+            var buffer = new byte[65536];
+            long transferred = 0;
+            int count;
+            while ((count = source.Read(buffer, 0, buffer.Length)) != 0)
+            {
+                destination.Write(buffer, 0, count);
+                transferred += count;
+                progress(transferred, length);
+            }
+        }
+
+        public void CreateEntry(string directory, string name, bool folder, NetworkProtocol protocol)
+        {
+            string path = Join(directory, name);
+            if (protocol == NetworkProtocol.Ftp)
+            {
+                if (List(directory, protocol).Files.Any(item => String.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase)))
+                    throw new IOException("当前目录已有同名文件或目录。");
+                var request = FtpRequest(path, folder ? WebRequestMethods.Ftp.MakeDirectory : WebRequestMethods.Ftp.AppendFile, false);
+                if (!folder)
+                {
+                    request.ContentLength = 0;
+                    // A zero-byte append leaves an existing file intact if another client creates it first.
+                    using (request.GetRequestStream()) { }
+                }
+                using (request.GetResponse()) { }
+            }
+            else if (protocol == NetworkProtocol.Scp && !browseScpOverSftp)
+            {
+                string quoted = Quote(path);
+                string instruction = folder ? "mkdir " + quoted :
+                    "[ ! -e " + quoted + " ] && [ ! -L " + quoted + " ] && (set -C; : > " + quoted + ")";
+                using (var client = ssh.OpenShell())
+                using (var command = client.CreateCommand(instruction, Encoding.UTF8))
+                {
+                    command.CommandTimeout = TimeSpan.FromSeconds(20);
+                    command.Execute();
+                    if (command.ExitStatus != 0)
+                        throw new IOException(String.IsNullOrWhiteSpace(command.Error) ?
+                            "无法新建，请检查目录权限和名称是否重复。" : command.Error.Trim());
+                }
+            }
+            else
+            {
+                using (var client = ssh.OpenSftp())
+                {
+                    if (folder) client.CreateDirectory(path);
+                    else using (client.Open(path, FileMode.CreateNew, FileAccess.Write)) { }
+                }
+            }
+        }
+
+        private FtpWebRequest FtpRequest(string path, string method, bool directory)
+        {
+            var parts = NormalizePath(path).Split('/').Skip(1).Select(Uri.EscapeDataString).ToArray();
+            var uri = new UriBuilder(Uri.UriSchemeFtp, profile.Host, profile.Port) { Path = "/" + String.Join("/", parts) };
+            if (directory && uri.Path != "/") uri.Path += "/";
+            var request = (FtpWebRequest)WebRequest.Create(uri.Uri);
+            request.Credentials = ftpCredential;
+            request.Method = method;
+            request.UsePassive = true;
+            request.UseBinary = true;
+            request.KeepAlive = false;
+            request.Timeout = 12000;
+            request.ReadWriteTimeout = 20000;
+            request.Proxy = null;
+            return request;
+        }
+
+        private static RemoteFile ParseFtpLine(string path, string line)
+        {
+            var unix = Regex.Match(line, @"^([dl-][rwxstST-]{9})[+@.]?\s+\d+\s+(\S+)\s+(\S+)\s+(\d+)\s+(\S+\s+\S+\s+\S+)\s+(.+)$");
+            var windows = Regex.Match(line, @"^(\d{2}-\d{2}-\d{2,4}\s+\d{1,2}:\d{2}(?:\s?[AP]M)?)\s+(<DIR>|\d+)\s+(.+)$", RegexOptions.IgnoreCase);
+            if (!unix.Success && !windows.Success)
+            {
+                if (Regex.IsMatch(line, @"^\s*(?:total\s+\d+)?\s*$", RegexOptions.IgnoreCase)) return null;
+                throw new IOException("FTP 服务器的目录列表格式无法识别。");
+            }
+            bool link = unix.Success && unix.Groups[1].Value[0] == 'l';
+            bool folder = unix.Success ? unix.Groups[1].Value[0] == 'd' : windows.Groups[2].Value.Equals("<DIR>", StringComparison.OrdinalIgnoreCase);
+            string name = unix.Success ? unix.Groups[6].Value : windows.Groups[3].Value;
+            int arrow = link ? name.IndexOf(" -> ", StringComparison.Ordinal) : -1;
+            if (arrow >= 0) name = name.Substring(0, arrow);
+            if (name == "." || name == "..") return null;
+            long length;
+            if (!Int64.TryParse(unix.Success ? unix.Groups[4].Value : windows.Groups[2].Value, out length)) length = -1;
+            var result = new RemoteFile(name, Join(path, name), folder, length, link);
+            if (unix.Success)
+            {
+                result.Modified = FtpTimestamp(unix.Groups[5].Value, true);
+                result.Permissions = unix.Groups[1].Value;
+                result.Owner = unix.Groups[2].Value;
+                result.Group = unix.Groups[3].Value;
+            }
+            else result.Modified = FtpTimestamp(windows.Groups[1].Value, false);
+            return result;
+        }
+
+        private static DateTime? FtpTimestamp(string value, bool unix)
+        {
+            var culture = CultureInfo.InvariantCulture;
+            const DateTimeStyles styles = DateTimeStyles.AllowWhiteSpaces;
+            DateTime updated;
+            if (!unix)
+                return DateTime.TryParseExact(value, new[] { "MM-dd-yy h:mmtt", "MM-dd-yyyy h:mmtt", "MM-dd-yy H:mm", "MM-dd-yyyy H:mm" },
+                    culture, styles, out updated) ? (DateTime?)updated : null;
+            if (DateTime.TryParseExact(value, "MMM d yyyy", culture, styles, out updated)) return updated;
+            DateTime now = DateTime.Now;
+            if (!DateTime.TryParseExact(value + " " + now.Year.ToString(culture), "MMM d H:mm yyyy", culture, styles, out updated)) return null;
+            return updated > now.AddDays(1) ? updated.AddYears(-1) : updated;
+        }
+
+        public static string Join(string directory, string name) { return directory.TrimEnd('/') + "/" + name; }
+
+        private static string NormalizePath(string path)
+        {
+            var segments = new System.Collections.Generic.List<string>();
+            foreach (string part in (path ?? "").Split('/'))
+            {
+                if (part.Length == 0 || part == ".") continue;
+                if (part == "..")
+                {
+                    if (segments.Count != 0) segments.RemoveAt(segments.Count - 1);
+                }
+                else segments.Add(part);
+            }
+            return "/" + String.Join("/", segments);
+        }
+
+        private static string Quote(string value) { return "'" + value.Replace("'", "'\\''") + "'"; }
+    }
+
+    internal sealed class RemoteDirectory
+    {
+        public readonly string Path;
+        public readonly RemoteFile[] Files;
+        public RemoteDirectory(string path, RemoteFile[] files) { Path = path; Files = files; }
+    }
+
+    internal sealed class RemoteFile
+    {
+        public readonly string Name, Path;
+        public readonly bool Directory, Link;
+        public readonly long Length;
+        public DateTime? Modified;
+        public string Permissions, Owner, Group, Attributes;
+        public readonly string Type;
+        public RemoteFile(string name, string path, bool directory, long length, bool link)
+        {
+            Name = name;
+            Path = path;
+            Directory = directory;
+            Length = length;
+            Link = link;
+            int extension = name.LastIndexOf('.');
+            Type = link ? "链接" : directory ? "目录" : extension > 0 && extension < name.Length - 1
+                ? name.Substring(extension + 1).ToUpperInvariant() + " 文件" : "文件";
+        }
+    }
+}
