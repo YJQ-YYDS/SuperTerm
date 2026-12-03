@@ -6,6 +6,7 @@ using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 
 namespace SuperTerm
@@ -14,14 +15,103 @@ namespace SuperTerm
     internal sealed class CommandShortcut
     {
         public const int NameLimit = 160, CommandLimit = 8192;
+        private static readonly Regex VariableName = new Regex(@"\A[A-Za-z_][A-Za-z0-9_]*\z");
+        private static readonly Regex VariableReference = new Regex(@"(?<!\\)\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))");
+        internal static readonly Regex TemplateVariable = new Regex(@"(?<!\\)\$(?:\{([A-Z]+)\}|([A-Z]+)(?![A-Za-z0-9_]))");
         [DataMember] public Guid Id = Guid.NewGuid();
         [DataMember] public string Name = "";
         [DataMember] public string Command = "";
         [DataMember(EmitDefaultValue = false)] public bool AutoExecute;
+        [DataMember(EmitDefaultValue = false)] public bool ShellScript; // Retains the mode of older saved entries.
+        [DataMember(EmitDefaultValue = false)] public bool TerminalFlow;
         [DataMember(EmitDefaultValue = false)] public byte[] ProtectedPassword;
+        [DataMember(EmitDefaultValue = false)] public string Variables;
 
         public bool ForAuthentication { get { return ProtectedPassword != null; } }
-        public string Title { get { return String.IsNullOrEmpty(Name) ? (ForAuthentication ? "密码认证" : Command) : Name; } }
+        public bool StartsAutomatically { get { return TerminalFlow || AutoExecute; } }
+        public bool IsSequence { get { return !ShellScript && !TerminalFlow && Command.IndexOf('\n') >= 0; } }
+        public string Summary { get { return Command.Replace("\n", "  ·  "); } }
+        public string Title { get { return String.IsNullOrEmpty(Name) ? (ForAuthentication ? "密码认证" : Summary) : Name; } }
+
+        public static string NormalizeSequence(string text)
+        {
+            var commands = new List<string>();
+            var line = new StringBuilder();
+            char quote = '\0';
+            for (int index = 0; index < text.Length; index++)
+            {
+                char value = text[index];
+                if (value == '\r' || value == '\n' || (quote == '\0' && (value == ';' || value == '；')))
+                {
+                    string command = line.ToString().Trim();
+                    if (command.Length != 0) commands.Add(command);
+                    line.Clear();
+                    quote = '\0';
+                    continue;
+                }
+                line.Append(value);
+                if ((value == '\\' || value == '^' || value == (char)96) && quote != '\'' && index + 1 < text.Length &&
+                    (";；\\^'\"" + (char)96).IndexOf(text[index + 1]) >= 0)
+                    line.Append(text[++index]);
+                else if (value == quote) quote = '\0';
+                else if (quote == '\0' && (value == '\'' || value == '"')) quote = value;
+            }
+            string last = line.ToString().Trim();
+            if (last.Length != 0) commands.Add(last);
+            return String.Join("\n", commands);
+        }
+
+        public static bool TryReadVariables(string text, out Dictionary<string, string> variables)
+        {
+            variables = new Dictionary<string, string>(StringComparer.Ordinal);
+            if (String.IsNullOrEmpty(text)) return true;
+            if (text.Length > CommandLimit) return false;
+            foreach (string line in text.Split('\n'))
+            {
+                if (String.IsNullOrWhiteSpace(line)) continue;
+                int equals = line.IndexOf('=');
+                if (equals < 1 || !IsSingleLine(line)) return false;
+                string name = line.Substring(0, equals).Trim();
+                if (name.StartsWith("$", StringComparison.Ordinal)) name = name.Substring(1);
+                if (!VariableName.IsMatch(name) || variables.ContainsKey(name)) return false;
+                variables.Add(name, line.Substring(equals + 1));
+            }
+            return true;
+        }
+
+        public static string ReferenceName(Match match)
+        {
+            return match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+        }
+
+        public string[] UnfilledVariables(Dictionary<string, string> variables)
+        {
+            return VariableReference.Matches(Command).Cast<Match>().Select(ReferenceName).Distinct(StringComparer.Ordinal)
+                .Where(name => variables.ContainsKey(name) && String.IsNullOrWhiteSpace(variables[name])).ToArray();
+        }
+
+        public string[] ExpandCommands(Dictionary<string, string> variables)
+        {
+            string[] commands = Command.Split('\n');
+            if (variables.Count == 0) return commands;
+            for (int index = 0; index < commands.Length; index++)
+            {
+                commands[index] = VariableReference.Replace(commands[index], match =>
+                {
+                    string value;
+                    return variables.TryGetValue(ReferenceName(match), out value)
+                        ? value : match.Value;
+                });
+                if (commands[index].Length > CommandLimit || String.IsNullOrWhiteSpace(commands[index])) return null;
+            }
+            return commands;
+        }
+
+        private static bool IsScriptText(string text)
+        {
+            return !String.IsNullOrWhiteSpace(text) && text.Length <= CommandLimit &&
+                !text.Any(c => c != '\n' && c != '\t' && (Char.IsControl(c) || c == '\u2028' || c == '\u2029'));
+        }
 
         public void SavePassword(string password)
         {
@@ -46,8 +136,20 @@ namespace SuperTerm
         {
             if (Id == Guid.Empty || !IsSingleLine(Name) || Name.Length > NameLimit) return false;
             if (ForAuthentication)
-                return Command == "" && !AutoExecute && ProtectedPassword.Length > 0 && ProtectedPassword.Length <= 32768;
-            return IsSingleLine(Command) && Command.Length <= CommandLimit && !String.IsNullOrWhiteSpace(Command);
+                return Command == "" && !AutoExecute && !ShellScript && !TerminalFlow && String.IsNullOrEmpty(Variables) &&
+                    ProtectedPassword.Length > 0 && ProtectedPassword.Length <= 32768;
+            Dictionary<string, string> variables;
+            if (!TryReadVariables(Variables, out variables)) return false;
+            if (TerminalFlow)
+            {
+                if (ShellScript || !IsScriptText(Command)) return false;
+                try { ShortcutTerminalFlow.Parse(Command, null); }
+                catch (InvalidDataException) { return false; }
+                return true;
+            }
+            if (ShellScript) return IsScriptText(Command);
+            return Command != null && Command.Length <= CommandLimit &&
+                Command.Split('\n').All(line => IsSingleLine(line) && !String.IsNullOrWhiteSpace(line));
         }
     }
 
@@ -104,7 +206,13 @@ namespace SuperTerm
 
         public CommandShortcut[] Exportable()
         {
-            return Load().Where(entry => !entry.ForAuthentication).ToArray();
+            return Exportable(null);
+        }
+
+        public CommandShortcut[] Exportable(HashSet<Guid> selection)
+        {
+            return Load().Where(entry => !entry.ForAuthentication &&
+                (selection == null || selection.Contains(entry.Id))).ToArray();
         }
 
         public void Move(Guid id, Guid? anchor, bool after)
@@ -124,17 +232,24 @@ namespace SuperTerm
             int added = 0;
             Update(entries =>
             {
-                var existing = new HashSet<Tuple<string, string>>(entries.Where(entry => !entry.ForAuthentication)
-                    .Select(entry => Tuple.Create(entry.Name, entry.Command)));
+                var existing = new HashSet<Tuple<string, string, string, bool, bool, bool>>(
+                    entries.Where(entry => !entry.ForAuthentication).Select(ImportIdentity));
                 foreach (var item in imported)
                 {
-                    if (item.ForAuthentication) continue;
-                    if (!existing.Add(Tuple.Create(item.Name, item.Command))) continue;
-                    entries.Add(new CommandShortcut { Name = item.Name, Command = item.Command, AutoExecute = item.AutoExecute });
+                    if (item.ForAuthentication || !existing.Add(ImportIdentity(item))) continue;
+                    entries.Add(new CommandShortcut { Name = item.Name, Command = item.Command,
+                        AutoExecute = item.AutoExecute, Variables = item.Variables, ShellScript = item.ShellScript,
+                        TerminalFlow = item.TerminalFlow });
                     added++;
                 }
             });
             return added;
+        }
+
+        private static Tuple<string, string, string, bool, bool, bool> ImportIdentity(CommandShortcut entry)
+        {
+            return Tuple.Create(entry.Name, entry.Command, entry.Variables ?? "", entry.ShellScript,
+                entry.TerminalFlow, entry.StartsAutomatically);
         }
     }
 }

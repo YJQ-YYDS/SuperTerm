@@ -32,16 +32,19 @@ namespace SuperTerm
         private readonly ThemeCheck passwords = new ThemeCheck { Text = "包含已保存密码", AutoSize = true };
         private readonly ThemeCheck keys = new ThemeCheck { Text = "包含 SSH 私钥及口令", AutoSize = true };
         private readonly ThemeCheck encrypt = new ThemeCheck { Text = "使用口令加密 ZIP", AutoSize = true };
+        private readonly ComboBox format = Ui.Choice("SuperTerm 会话包 (.zip)", "Xshell (.xts)", "MobaXterm (.mxtsessions)", "SecureCRT (.xml)");
         private readonly ImageList checks = new ImageList { ColorDepth = ColorDepth.Depth32Bit };
         private Entry initialEntry;
         private bool filtering;
         private readonly bool manualFolderOrder;
         private readonly bool manualSessionOrder;
+        private readonly Label credentialNote = Ui.Label("", Ui.Muted);
 
         public SessionCatalog Selection { get; private set; }
-        public bool IncludePasswords { get { return passwords.Checked; } }
-        public bool IncludeKeys { get { return keys.Checked; } }
-        public bool Encrypt { get { return encrypt.Checked; } }
+        public SessionExportFormat Format { get { return (SessionExportFormat)format.SelectedIndex; } }
+        public bool IncludePasswords { get { return Format == SessionExportFormat.SuperTerm && passwords.Checked; } }
+        public bool IncludeKeys { get { return Format == SessionExportFormat.SuperTerm && keys.Checked; } }
+        public bool Encrypt { get { return Format == SessionExportFormat.SuperTerm && encrypt.Checked; } }
 
         public SessionExportWindow(SessionCatalog catalog, Guid? selectedSession, string selectedFolder, ImageList icons,
             Func<SessionProfile, string> describe) : base(true)
@@ -51,15 +54,16 @@ namespace SuperTerm
             Text = "导出会话";
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
-            ClientSize = new Size(708, 554);
-            MinimumSize = new Size(590, 390);
+            ClientSize = new Size(738, 594);
+            MinimumSize = new Size(630, 430);
 
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6,
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 7,
                 Padding = new Padding(19, 0, 19, 11) };
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 44));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 27));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 49));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 41));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 68));
             var caption = Caption(Text, false);
@@ -101,6 +105,18 @@ namespace SuperTerm
             panel.Controls.Add(empty);
             layout.Controls.Add(panel, 0, 3);
 
+            var formatRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+            formatRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 80));
+            formatRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            var formatLabel = Ui.Label("文件格式", Ui.Muted);
+            formatLabel.Dock = DockStyle.Fill;
+            format.AccessibleName = "导出文件格式";
+            format.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            format.SelectedIndex = 0;
+            formatRow.Controls.Add(formatLabel, 0, 0);
+            formatRow.Controls.Add(format, 1, 0);
+            layout.Controls.Add(formatRow, 0, 4);
+
             var options = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = new Padding(1, 7, 0, 0) };
             foreach (var option in new[] { passwords, keys, encrypt })
             {
@@ -110,12 +126,14 @@ namespace SuperTerm
             EventHandler protectCredentials = delegate
             {
                 bool include = passwords.Checked || keys.Checked;
-                if (include) encrypt.Checked = true;
-                encrypt.Enabled = !include;
+                bool native = Format == SessionExportFormat.SuperTerm;
+                passwords.Enabled = keys.Enabled = native;
+                if (native && include) encrypt.Checked = true;
+                encrypt.Enabled = native && !include;
             };
             passwords.CheckedChanged += protectCredentials;
             keys.CheckedChanged += protectCredentials;
-            layout.Controls.Add(options, 0, 4);
+            layout.Controls.Add(options, 0, 5);
 
             var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = new Padding(0, 8, 0, 0) };
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
@@ -125,8 +143,8 @@ namespace SuperTerm
             summary.AccessibleName = "导出内容统计";
             summary.Dock = DockStyle.Fill;
             footer.Controls.Add(summary, 0, 0);
-            var credentialNote = Ui.Label("包含凭据时需设置 ZIP 加密口令。", Ui.Muted);
             credentialNote.Dock = DockStyle.Fill;
+            credentialNote.AutoEllipsis = true;
             footer.Controls.Add(credentialNote, 0, 1);
             var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Anchor = AnchorStyles.Right, Margin = Padding.Empty };
             var cancel = Ui.Button("取消", ButtonKind.Secondary);
@@ -138,13 +156,14 @@ namespace SuperTerm
             actions.Controls.Add(export);
             footer.Controls.Add(actions, 1, 0);
             footer.SetRowSpan(actions, 2);
-            layout.Controls.Add(footer, 0, 5);
+            layout.Controls.Add(footer, 0, 6);
             Controls.Add(layout);
             AcceptButton = export;
             CancelButton = cancel;
 
             BuildEntries(catalog, selectedSession, selectedFolder, describe);
             Choose(initialEntry ?? root, true);
+            format.SelectedIndexChanged += delegate { protectCredentials(this, EventArgs.Empty); UpdateSummary(); };
             RefreshTree();
             search.TextChanged += delegate { RefreshTree(); };
             tree.AfterExpand += delegate(object sender, TreeViewEventArgs e) { if (!filtering) ((Entry)e.Node.Tag).Expanded = true; };
@@ -280,8 +299,24 @@ namespace SuperTerm
             tree.BeginUpdate();
             try { SyncNodes(tree.Nodes); }
             finally { tree.EndUpdate(); }
-            summary.Text = "将导出 " + Selection.Sessions.Count + " 个会话、" + Selection.Folders.Count + " 个目录";
-            export.Enabled = Selection.Sessions.Count != 0 || Selection.Folders.Count != 0;
+            UpdateSummary();
+        }
+
+        private void UpdateSummary()
+        {
+            if (Format == SessionExportFormat.SuperTerm)
+            {
+                summary.Text = "将导出 " + Selection.Sessions.Count + " 个会话、" + Selection.Folders.Count + " 个目录";
+                credentialNote.Text = "包含凭据时需设置 ZIP 加密口令。";
+                export.Enabled = Selection.Sessions.Count != 0 || Selection.Folders.Count != 0;
+                return;
+            }
+            int supported = Selection.Sessions.Count(profile => ExternalSessionExport.Supports(Format, profile));
+            int skipped = Selection.Sessions.Count - supported;
+            summary.Text = "将导出 " + supported + " 个会话" + (skipped > 0 ? " · 跳过 " + skipped + " 个不兼容的会话" : "");
+            credentialNote.Text = Format == SessionExportFormat.Xshell ? "SSH、Telnet 和部分串口。仅迁移连接参数。" :
+                "支持 SSH 和 Telnet。仅迁移连接参数。";
+            export.Enabled = supported != 0;
         }
 
         private static void SetCheck(Entry entry, CheckState state)

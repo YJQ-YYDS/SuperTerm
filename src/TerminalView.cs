@@ -26,7 +26,7 @@ namespace SuperTerm
             TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter | TextFormatFlags.PreserveGraphicsClipping;
         private readonly TerminalBuffer buffer = new TerminalBuffer(80, 24);
         private readonly TerminalInputUndo inputUndo;
-        private bool inputSinceOutput;
+        private int retainedLineCount = -1;
         private readonly Timer cursorTimer = new Timer { Interval = 500 };
         private Font regular, bold, cjk, cjkBold;
         private int fontSize = 13;
@@ -58,6 +58,7 @@ namespace SuperTerm
         private TerminalCommandHintMode commandHintMode;
         private string connectionDraft, recalledConnectionCommand;
         public event Action<string> Input;
+        public event Action<string> ShellCommandSubmitted;
         public event Action<string> Response;
         public event Action<int> ZoomChanged;
         public event Action<string> ClipboardStatus;
@@ -65,7 +66,9 @@ namespace SuperTerm
         public Func<bool> CancelReconnect { get; set; }
         public Func<string> GetPreviousConnectionCommand { get; set; }
         public Size GridSize { get { return new Size(buffer.Columns, buffer.Rows); } }
-        public bool RemoteInputUndo { get; set; }
+        public bool LocalInputUndo { get; set; }
+        public bool RemoteKeyPriority { get; set; }
+        private bool TerminalKeyPriority { get { return ApplicationInput || (connected && RemoteKeyPriority); } }
         public bool TrackPromptInput { get; set; }
         public bool IsConnected { get { return connected; } }
         public TerminalCommandHintMode CommandHintMode
@@ -82,6 +85,7 @@ namespace SuperTerm
 
         public TerminalView()
         {
+            LocalInputUndo = true;
             inputUndo = new TerminalInputUndo(buffer);
             SetStyle(ControlStyles.Selectable | ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint |
                 ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw | ControlStyles.StandardDoubleClick, true);
@@ -90,6 +94,7 @@ namespace SuperTerm
             ImeMode = ImeMode.Disable;
             AccessibleName = "串口终端";
             cursorTimer.Tick += delegate { caretOn = !caretOn; Invalidate(CursorRectangle()); };
+            shortcutTimer.Tick += delegate { AdvanceShortcutSequence(); };
             buffer.Reply = delegate(string reply) { if (Response != null) Response(reply); };
             buffer.SizeReported = delegate(int columns, int rows)
             {
@@ -106,7 +111,7 @@ namespace SuperTerm
                 Renderer = new ToolStripProfessionalRenderer(new TerminalMenuColors()), Font = Ui.Font };
             var copy = new ToolStripMenuItem("复制") { ShortcutKeyDisplayString = "Ctrl+C" };
             copy.Click += delegate { Copy(); };
-            var paste = new ToolStripMenuItem("粘贴") { ShortcutKeyDisplayString = "Ctrl+V" };
+            var paste = new ToolStripMenuItem("粘贴");
             paste.Click += delegate { Paste(); };
             var all = new ToolStripMenuItem("全选") { ShortcutKeyDisplayString = "Ctrl+A" };
             all.Click += delegate { SelectAll(); };
@@ -121,6 +126,12 @@ namespace SuperTerm
             {
                 copy.Enabled = selected;
                 paste.Enabled = connected;
+                bool localKeys = !TerminalKeyPriority;
+                copy.ShortcutKeyDisplayString = ApplicationInput ? "" : "Ctrl+C";
+                paste.ShortcutKeyDisplayString = ApplicationInput ? "" : "Ctrl+V";
+                all.ShortcutKeyDisplayString = localKeys ? "Ctrl+A" : "";
+                clear.ShortcutKeyDisplayString = localKeys ? "Ctrl+L" : "";
+                find.ShortcutKeyDisplayString = localKeys ? "Ctrl+Shift+F" : "";
                 all.Enabled = copyAll.Enabled = LastContentRow() >= 0;
             };
             ContextMenuStrip = menu;
@@ -128,7 +139,7 @@ namespace SuperTerm
 
         public void SetConnection(bool active, string newline, bool enableIme, bool serial = true)
         {
-            inputSinceOutput = false;
+            CancelShortcutSequence("终端连接已变化，已停止剩余快捷命令。");
             connectionDraft = recalledConnectionCommand = null;
             inputUndo.Clear();
             ClearCommandHint();
@@ -151,6 +162,8 @@ namespace SuperTerm
 
         public void Reset()
         {
+            CancelShortcutSequence(null);
+            retainedLineCount = -1;
             inputUndo.Clear();
             ClearCommandHint();
             buffer.Reset();
@@ -162,6 +175,7 @@ namespace SuperTerm
 
         public void Clear()
         {
+            CancelShortcutSequence("已停止剩余快捷命令。");
             connectionDraft = recalledConnectionCommand = null;
             inputUndo.Clear();
             ClearCommandHint();
@@ -176,7 +190,7 @@ namespace SuperTerm
 
         public void Feed(string value)
         {
-            if (value.Length != 0) inputSinceOutput = false;
+            if (value.Length != 0) retainedLineCount = -1;
             int oldFirst = firstRow, oldColumn = firstColumn, oldHistory = buffer.HistoryCount;
             bool wasAlternate = buffer.Alternate;
             bool wasCursorVisible = buffer.CursorVisible;
@@ -185,6 +199,7 @@ namespace SuperTerm
             Rectangle oldCursor = CursorRectangle();
             long shift = buffer.Shift;
             buffer.Feed(value);
+            if (value.Length != 0) ObserveShortcutOutput();
             if (TrackPromptInput)
             {
                 string deletion = inputUndo.Observe();
@@ -277,6 +292,7 @@ namespace SuperTerm
 
         public void ResetSessionInputModes()
         {
+            retainedLineCount = -1;
             inputUndo.Clear();
             ClearCommandHint();
             revealPreservedOutput = false;
@@ -288,6 +304,7 @@ namespace SuperTerm
 
         public void PreserveOutput()
         {
+            retainedLineCount = -1;
             buffer.PreserveScreen();
             revealPreservedOutput = true;
             RevealCursor();
@@ -405,6 +422,7 @@ namespace SuperTerm
             bool gridChanged = columns != buffer.Columns || rows != buffer.Rows;
             if (gridChanged)
             {
+                retainedLineCount = -1;
                 selected = false;
                 inputUndo.Clear();
             }
@@ -766,7 +784,9 @@ namespace SuperTerm
         {
             Focus();
             suppressMouseMenu = false;
-            if (TerminalMouseEnabled && MouseCode(e.Button) != 3 && ReportMouse(MouseCode(e.Button), e, false, false))
+            bool localSelection = (ApplicationInput && e.Button == MouseButtons.Left) ||
+                (TerminalKeyPriority && e.Button == MouseButtons.Right);
+            if (!localSelection && TerminalMouseEnabled && MouseCode(e.Button) != 3 && ReportMouse(MouseCode(e.Button), e, false, false))
             {
                 terminalMouseButton = e.Button;
                 suppressMouseMenu = e.Button == MouseButtons.Right;
@@ -933,7 +953,22 @@ namespace SuperTerm
 
         private int LastContentRow()
         {
-            for (int row = buffer.HistoryCount + buffer.Rows - 1; row >= 0; row--)
+            return FindLastContentRow(0);
+        }
+
+        public int RetainedLineCount
+        {
+            get
+            {
+                if (retainedLineCount < 0)
+                    retainedLineCount = Math.Max(buffer.HistoryCount, FindLastContentRow(buffer.HistoryCount) + 1);
+                return retainedLineCount;
+            }
+        }
+
+        private int FindLastContentRow(int first)
+        {
+            for (int row = buffer.HistoryCount + buffer.Rows - 1; row >= first; row--)
             {
                 var line = buffer.GetDisplayRow(row);
                 for (int col = line.Length - 1; col >= 0; col--)
@@ -1029,7 +1064,6 @@ namespace SuperTerm
 
         private void Transmit(string value)
         {
-            inputSinceOutput = true;
             if (Input != null)
                 Input(value);
         }
@@ -1068,8 +1102,7 @@ namespace SuperTerm
                 text.Length > CommandShortcut.CommandLimit || !CommandShortcut.IsSingleLine(text) ||
                 (execute && HasShortcutDraft)) return false;
             Focus();
-            string input = buffer.BracketedPaste ? "\x1b[200~" + text + "\x1b[201~" : text;
-            SendInput(execute ? input + enter : input);
+            SendInput(FormatCommandInput(text, execute));
             return true;
         }
 
@@ -1080,14 +1113,14 @@ namespace SuperTerm
 
         public bool SubmitPassword(string text)
         {
-            return CanSubmitPassword && SendAuthenticationInput(text, true);
+            return connected && SendAuthenticationInput(text, true);
         }
-
-        public bool CanSubmitPassword { get { return connected && !inputSinceOutput && TerminalPrompt.IsPasswordPrompt(buffer); } }
 
         private bool SendAuthenticationInput(string text, bool submit)
         {
             if (String.IsNullOrEmpty(text) || text.Length > CommandShortcut.CommandLimit || !CommandShortcut.IsSingleLine(text)) return false;
+            if (terminalFlow != null && flowInteracting) flowOutputAt = Environment.TickCount;
+            else CancelShortcutSequence(null);
             Focus();
             PrepareCommandInput();
             followCursor = true;
@@ -1100,6 +1133,21 @@ namespace SuperTerm
         {
             if (!connected)
                 return;
+            ObserveShortcutInput(value);
+            SendTerminalInput(value);
+        }
+
+        private void SendTerminalInput(string value)
+        {
+            if (ShellCommandSubmitted != null && value.EndsWith(enter, StringComparison.Ordinal))
+            {
+                string command;
+                TerminalPrompt.TryReadCommand(buffer, TerminalCommandHintMode.Linux, out command);
+                string appended = value.Substring(0, value.Length - enter.Length)
+                    .Replace("\x1b[200~", "").Replace("\x1b[201~", "");
+                if (CommandShortcut.IsSingleLine(appended))
+                    ShellCommandSubmitted(command + appended);
+            }
             connectionDraft = recalledConnectionCommand = null;
             if (selected)
             {
@@ -1161,6 +1209,21 @@ namespace SuperTerm
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            if (keyData == (Keys.Control | Keys.C))
+            {
+                if (CancelReconnect != null && CancelReconnect()) return true;
+                if (!ApplicationInput && selected) { Copy(); return true; }
+            }
+            if (keyData == (Keys.Control | Keys.V) && !ApplicationInput) { Paste(); return true; }
+            if (HasPendingShortcut && (keyData == Keys.Escape || keyData == (Keys.Control | Keys.C) ||
+                keyData == (Keys.Control | Keys.Z)))
+            {
+                CancelShortcutSequence("已停止剩余快捷命令。");
+                if (keyData == Keys.Escape && !TerminalKeyPriority) return true;
+            }
+            Keys key = keyData & Keys.KeyCode;
+            Keys modifiers = keyData & Keys.Modifiers;
+            if (TerminalKeyPriority && modifiers != Keys.None && SendApplicationShortcut(key, modifiers)) return true;
             switch (keyData)
             {
                 case Keys.Control | Keys.Shift | Keys.F: ShowOutputSearch(); return true;
@@ -1169,7 +1232,6 @@ namespace SuperTerm
                 case Keys.Control | Keys.A: SelectAll(); return true;
                 case Keys.Control | Keys.L: Clear(); return true;
                 case Keys.Control | Keys.Shift | Keys.V:
-                case Keys.Control | Keys.V:
                 case Keys.Shift | Keys.Insert: Paste(); return true;
                 case Keys.Shift | Keys.PageUp: PanTo(firstRow - VisibleRows, firstColumn); return true;
                 case Keys.Shift | Keys.PageDown: PanTo(firstRow + VisibleRows, firstColumn); return true;
@@ -1180,21 +1242,16 @@ namespace SuperTerm
                 case Keys.Control | Keys.OemMinus: ChangeZoom(-1); return true;
                 case Keys.Control | Keys.D0: ChangeZoom(0); return true;
             }
-            Keys key = keyData & Keys.KeyCode;
-            Keys modifiers = keyData & Keys.Modifiers;
             if (modifiers == Keys.Control && key >= Keys.A && key <= Keys.Z)
             {
-                if (key == Keys.C && CancelReconnect != null && CancelReconnect()) return true;
-                if (key == Keys.C && selected)
-                    Copy();
-                else if (key == Keys.Z)
+                if (key == Keys.Z)
                 {
                     string deletion;
-                    if (TrackPromptInput && connected && inputUndo.Request(out deletion))
+                    if (LocalInputUndo && TrackPromptInput && connected && inputUndo.Request(out deletion))
                     {
                         if (deletion != null) Transmit(deletion);
                     }
-                    else SendInput(RemoteInputUndo && !buffer.Alternate ? "\x1f" : "\x1a");
+                    else SendInput("\x1a");
                 }
                 else
                     SendInput(((char)(key - Keys.A + 1)).ToString());
@@ -1241,6 +1298,43 @@ namespace SuperTerm
                 }
             }
             return base.ProcessCmdKey(ref msg, keyData);
+        }
+
+        private bool SendApplicationShortcut(Keys key, Keys modifiers)
+        {
+            bool control = (modifiers & Keys.Control) != 0;
+            bool shift = (modifiers & Keys.Shift) != 0;
+            bool alt = (modifiers & Keys.Alt) != 0;
+            if (control && key >= Keys.A && key <= Keys.Z)
+            {
+                SendInput((alt ? "\x1b" : "") + (char)(key - Keys.A + 1));
+                return true;
+            }
+            if (alt && key >= Keys.A && key <= Keys.Z)
+            {
+                SendInput("\x1b" + (char)((shift ? 'A' : 'a') + key - Keys.A));
+                return true;
+            }
+            if (control && (key == Keys.Enter || key == Keys.Back))
+            {
+                SendInput((alt ? "\x1b" : "") + (key == Keys.Enter ? "\n" : "\b"));
+                return true;
+            }
+
+            int modifier = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (control ? 4 : 0);
+            string suffix = key == Keys.Left ? "D" : key == Keys.Right ? "C" : key == Keys.Up ? "A" : key == Keys.Down ? "B" :
+                key == Keys.Home ? "H" : key == Keys.End ? "F" : null;
+            if (suffix != null) { SendInput("\x1b[1;" + modifier + suffix); return true; }
+
+            int tilde = key == Keys.Insert ? 2 : key == Keys.Delete ? 3 : key == Keys.PageUp ? 5 : key == Keys.PageDown ? 6 : 0;
+            if (tilde != 0) { SendInput("\x1b[" + tilde + ";" + modifier + "~"); return true; }
+            if (key == Keys.Tab) { SendInput(shift ? (control || alt ? "\x1b[1;" + modifier + "Z" : "\x1b[Z") : "\t"); return true; }
+
+            int symbol = key == Keys.Add ? '+' : key == Keys.Oemplus ? (shift ? '+' : '=') :
+                key == Keys.Subtract || key == Keys.OemMinus ? '-' : key == Keys.D0 ? '0' : 0;
+            if (!control || symbol == 0) return false;
+            SendInput("\x1b[27;" + modifier + ";" + symbol + "~");
+            return true;
         }
 
         protected override void OnKeyPress(KeyPressEventArgs e)
@@ -1298,6 +1392,7 @@ namespace SuperTerm
             if (disposing)
             {
                 cursorTimer.Dispose();
+                shortcutTimer.Dispose();
                 ClearHistoryImages();
                 if (ContextMenuStrip != null)
                     ContextMenuStrip.Dispose();

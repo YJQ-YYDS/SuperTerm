@@ -140,10 +140,14 @@ namespace SuperTerm
         public string ConnectionCommand()
         {
             if (IsSerial || (Protocol != NetworkProtocol.Ssh && Protocol != NetworkProtocol.Telnet)) return null;
+            return (Protocol == NetworkProtocol.Ssh ? "ssh " : "telnet ") + ConnectionAddress();
+        }
+
+        public string ConnectionAddress()
+        {
             string host = Host.Contains(":") ? "[" + Host + "]" : Host;
             string destination = Protocol == NetworkProtocol.Ssh && !String.IsNullOrEmpty(User) ? User + "@" + host : host;
-            string command = (Protocol == NetworkProtocol.Ssh ? "ssh " : "telnet ") + destination;
-            return Port == DefaultPort(Protocol) ? command : command + " " + Port.ToString(CultureInfo.InvariantCulture);
+            return Port == DefaultPort(Protocol) ? destination : destination + " " + Port.ToString(CultureInfo.InvariantCulture);
         }
 
         public static SessionProfile ParseSsh(string command)

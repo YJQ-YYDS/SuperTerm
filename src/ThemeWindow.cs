@@ -231,21 +231,16 @@ namespace SuperTerm
 
         protected override void WndProc(ref Message m)
         {
-            const int sizeFrame = 0x0083, hit = 0x0084, paintFrame = 0x0085, activateFrame = 0x0086, positionChanged = 0x0047;
+            const int sizeFrame = 0x0083, hit = 0x0084, paintFrame = 0x0085, activateFrame = 0x0086;
+            const int positionChanging = 0x0046, positionChanged = 0x0047;
+            if (m.Msg == positionChanging && resizable && m.LParam != IntPtr.Zero && IsZoomed(m.HWnd))
+            {
+                base.WndProc(ref m);
+                FitMaximizedFrame(m.HWnd, m.LParam);
+                return;
+            }
             if (m.Msg == sizeFrame)
             {
-                if (resizable && m.LParam != IntPtr.Zero && IsZoomed(m.HWnd))
-                {
-                    // Let Windows size the outer frame for the destination monitor.
-                    // Clip that frame to the monitor work area for the custom-drawn client.
-                    var proposed = (NativeRectangle)Marshal.PtrToStructure(m.LParam, typeof(NativeRectangle));
-                    var bounds = Rectangle.FromLTRB(proposed.Left, proposed.Top, proposed.Right, proposed.Bottom);
-                    var workArea = Screen.FromRectangle(bounds).WorkingArea;
-                    var client = Rectangle.Intersect(bounds, workArea);
-                    if (client.Width > 0 && client.Height > 0)
-                        Marshal.StructureToPtr(new NativeRectangle { Left = client.Left, Top = client.Top,
-                            Right = client.Right, Bottom = client.Bottom }, m.LParam, false);
-                }
                 m.Result = IntPtr.Zero;
                 return;
             }
@@ -289,11 +284,66 @@ namespace SuperTerm
             base.Dispose(disposing);
         }
 
+        private static void FitMaximizedFrame(IntPtr handle, IntPtr windowPosition)
+        {
+            const uint noSize = 0x0001, noMove = 0x0002;
+            var position = (WindowPosition)Marshal.PtrToStructure(windowPosition, typeof(WindowPosition));
+            if ((position.Flags & (noSize | noMove)) == (noSize | noMove)) return;
+
+            NativeRectangle proposed;
+            if (!GetWindowRect(handle, out proposed)) return;
+            int width = (position.Flags & noSize) != 0 ? proposed.Right - proposed.Left : position.Width;
+            int height = (position.Flags & noSize) != 0 ? proposed.Bottom - proposed.Top : position.Height;
+            if ((position.Flags & noMove) == 0)
+            {
+                proposed.Left = position.X;
+                proposed.Top = position.Y;
+            }
+            proposed.Right = proposed.Left + width;
+            proposed.Bottom = proposed.Top + height;
+            var monitor = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
+            if (!GetMonitorInfo(MonitorFromRect(ref proposed, 2), ref monitor)) return;
+
+            // Set final screen coordinates after Windows has applied its native frame allowance.
+            var area = monitor.WorkArea;
+            position.X = area.Left;
+            position.Y = area.Top;
+            position.Width = area.Right - area.Left;
+            position.Height = area.Bottom - area.Top;
+            position.Flags &= ~(noSize | noMove);
+            Marshal.StructureToPtr(position, windowPosition, false);
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         private struct NativeRectangle
         {
             public int Left, Top, Right, Bottom;
         }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MonitorInfo
+        {
+            public int Size;
+            public NativeRectangle Bounds, WorkArea;
+            public int Flags;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct WindowPosition
+        {
+            public IntPtr Handle, InsertAfter;
+            public int X, Y, Width, Height;
+            public uint Flags;
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool GetWindowRect(IntPtr handle, out NativeRectangle bounds);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr MonitorFromRect(ref NativeRectangle bounds, uint flags);
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        private static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
 
         [DllImport("user32.dll")]
         private static extern bool IsZoomed(IntPtr handle);

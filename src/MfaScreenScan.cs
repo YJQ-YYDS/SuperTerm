@@ -32,8 +32,8 @@ namespace SuperTerm
                     if (picker.ShowDialog() != DialogResult.OK) return null;
                     var chosen = await Task.Run(() => DecodeRegion(snapshot, picker.RegionBounds));
                     if (chosen.Length == 1) return chosen[0];
-                    throw new InvalidDataException(chosen.Length == 0 ? "所选区域没有识别到 TOTP 二维码，可重新扫描。" :
-                        "所选区域仍有多个 TOTP 二维码，请缩小框选范围。");
+                    throw new InvalidDataException(chosen.Length == 0 ? "所选区域未识别到 TOTP 或 Google 验证器迁移二维码。" :
+                        "所选区域有多个 MFA 二维码，请缩小框选范围。");
                 }
             }
         }
@@ -49,7 +49,7 @@ namespace SuperTerm
             reader.Options.TryHarder = true;
             reader.Options.PossibleFormats = new[] { BarcodeFormat.QR_CODE };
             return (reader.DecodeMultiple(image) ?? new Result[0]).Select(result => result.Text)
-                .Where(text => text.StartsWith("otpauth://totp/", StringComparison.OrdinalIgnoreCase)).ToArray();
+                .Where(text => text.StartsWith("otpauth://totp/", StringComparison.OrdinalIgnoreCase) || MfaMigration.IsLink(text)).ToArray();
         }
 
         private sealed class SelectionWindow : Form

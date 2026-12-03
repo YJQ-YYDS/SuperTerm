@@ -15,11 +15,9 @@ namespace SuperTerm
         private static readonly Regex SuperTerm = new Regex(@"\ASuperTerm> ");
         private static readonly Regex Linux = new Regex(@"\A(?:\[[^\]]+\]|[\w.-]+(?:@[^\s:]+)?(?::[^#$%\r\n]*)?|[~/][^#$%\r\n]*)?[$#%] ?");
         private static readonly Regex Network = new Regex(@"\A(?:[\w./:@-]+(?:\([\w./-]+\))?[>#]|[<\[][\w./:-]+[>\]]) ?\z");
+        private static readonly Regex PowerShell = new Regex(@"\APS (?:[A-Za-z]:\\|\\\\)[^<>]*> ?\z");
         private static readonly Regex Sensitive = new Regex(
             @"(?:password|passphrase|密码|口令|verification\s+code|验证码|one.time\s+code|\b(?:otp|pin)\b)[^:\r\n：]{0,96}[:：?？]\s*\z",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        private static readonly Regex Password = new Regex(
-            @"\A(?:(?:\[sudo\]\s+)?password(?:\s+for\s+[^:：?？]+)?|[^\s:：?？]+'s\s+password|(?:enter\s+)?(?:your\s+|the\s+)?(?:current\s+|login\s+|root\s+|user\s+)?password|(?:(?:请)?输入(?:当前|登录|用户)?)?密码)[ \t]*[:：?？]\s*\z",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         public static ShortcutPromptState ShortcutState(TerminalBuffer buffer)
@@ -33,15 +31,6 @@ namespace SuperTerm
                 TryReadCommand(buffer, TerminalCommandHintMode.Linux, out command) || Network.IsMatch(text))
                 return ShortcutPromptState.Shell;
             return ShortcutPromptState.Uncertain;
-        }
-
-        public static bool IsPasswordPrompt(TerminalBuffer buffer)
-        {
-            if (buffer.Alternate || !buffer.CursorVisible || buffer.X == 0) return false;
-            var line = buffer.GetRow(buffer.HistoryCount + buffer.Y);
-            for (int column = buffer.X; column < line.Length; column++)
-                if (line[column].Trailing || !String.IsNullOrWhiteSpace(line[column].Text)) return false;
-            return Password.IsMatch(ReadBeforeCursor(line, buffer.X).TrimStart());
         }
 
         private static string PromptText(TerminalBuffer buffer)
@@ -79,6 +68,22 @@ namespace SuperTerm
             var match = Windows.Match(text);
             if (!match.Success) match = Linux.Match(text);
             return match.Success && match.Length == text.Length;
+        }
+
+        public static bool IsCleanShellPrompt(TerminalBuffer buffer)
+        {
+            if (!CanInspect(buffer)) return false;
+            var line = buffer.GetRow(buffer.HistoryCount + buffer.Y);
+            for (int column = buffer.X; column < line.Length; column++)
+                if (line[column].Trailing || !String.IsNullOrWhiteSpace(line[column].Text)) return false;
+            string text = ReadBeforeCursor(line, buffer.X).TrimStart();
+            return !Sensitive.IsMatch(text) && (IsPrompt(text) || PowerShell.IsMatch(text) || Network.IsMatch(text));
+        }
+
+        public static bool IsCleanPosixPrompt(TerminalBuffer buffer)
+        {
+            string command;
+            return TryReadCommand(buffer, TerminalCommandHintMode.Linux, out command) && command.Length == 0;
         }
 
         public static string ReadBeforeCursor(Cell[] cells, int cursor)

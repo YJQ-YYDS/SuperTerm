@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Text;
+using System.Threading;
 
 namespace SuperTerm
 {
@@ -24,7 +25,7 @@ namespace SuperTerm
         {
             if (UseSftp(protocol))
             {
-                using (var client = ssh.OpenSftp()) client.RenameFile(source, target, replace);
+                using (var lease = OpenSftp(CancellationToken.None)) lease.Client.RenameFile(source, target, replace);
             }
             else if (protocol == NetworkProtocol.Ftp)
             {
@@ -44,7 +45,7 @@ namespace SuperTerm
         {
             if (UseSftp(protocol))
             {
-                using (var client = ssh.OpenSftp()) DeleteSftp(client, item.Path, item.Directory && !item.Link);
+                using (var lease = OpenSftp(CancellationToken.None)) DeleteSftp(lease.Client, item.Path, item.Directory && !item.Link);
                 return;
             }
             if (protocol == NetworkProtocol.Scp)
@@ -147,7 +148,7 @@ namespace SuperTerm
         {
             if (UseSftp(protocol))
             {
-                using (var client = ssh.OpenSftp()) client.UploadFile(stream, path, false);
+                using (var lease = OpenSftp(CancellationToken.None)) lease.Client.UploadFile(stream, path, false);
             }
             else if (protocol == NetworkProtocol.Scp)
             {

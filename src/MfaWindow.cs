@@ -32,11 +32,14 @@ namespace SuperTerm
     internal sealed class MfaWindow : ThemeWindow
     {
         private const string BackupFilter = "SuperTerm MFA 加密备份 (*.stmfa)|*.stmfa";
+        private const int VisibleAccountLimit = 3;
         private readonly MfaStore store;
-        private readonly Panel cardViewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Ui.Panel };
+        private readonly TableLayoutPanel layout;
+        private readonly Panel cardViewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true, BackColor = Ui.Panel, Margin = Padding.Empty };
         private readonly TableLayoutPanel cards = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true,
             AutoSizeMode = AutoSizeMode.GrowAndShrink, ColumnCount = 1, Padding = new Padding(8, 7, 8, 0) };
         private readonly ToolTip tips = new ToolTip();
+        private readonly ToolTip actionTips = new ToolTip();
         private readonly Font codeFont = new Font("Consolas", 24F, FontStyle.Regular);
         private readonly Timer update = new Timer { Interval = 250 };
         private readonly Label status = Ui.Label("", Ui.Muted);
@@ -44,6 +47,7 @@ namespace SuperTerm
         private MfaAccount[] accounts = new MfaAccount[0];
         private long lastSecond = -1;
         private int preferredHeight;
+        private Control popupAnchor;
         private bool busy;
 
         public MfaWindow(MfaStore store) : base(false)
@@ -52,16 +56,16 @@ namespace SuperTerm
             Text = "MFA 验证器";
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
-            ClientSize = new Size(456, 548);
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(15, 0, 15, 9) };
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 40));
+            ClientSize = new Size(278, 125);
+            layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(9, 0, 9, 7) };
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 31));
             layout.Controls.Add(Caption(Text, false), 0, 0);
-            AddAction("添加账号", Glyph.Plus, AddAccount);
-            AddAction("导入备份", Glyph.Import, async () => await ImportBackup());
-            AddAction("导出备份", Glyph.Export, async () => await ExportBackup());
+            AddAction("添加", "添加账号", Glyph.Plus, AddAccount);
+            AddAction("导入", "导入备份", Glyph.Import, async () => await ImportBackup());
+            AddAction("导出", "导出备份", Glyph.Export, async () => await ExportBackup());
             layout.Controls.Add(actions, 0, 1);
             cards.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             cardViewport.Controls.Add(cards);
@@ -76,14 +80,11 @@ namespace SuperTerm
                 preferredHeight = Height;
                 using (var graphics = actions.CreateGraphics())
                 {
-                    float scale = graphics.DpiX / 96F;
                     foreach (ThemeButton button in actions.Controls)
-                    {
-                        int width = TextRenderer.MeasureText(graphics, button.Text, button.Font).Width;
-                        button.Width = width + (int)Math.Ceiling((button.IconGlyph == Glyph.None ? 24 : 46) * scale);
-                    }
+                        button.Width = button.ContentSize(graphics).Width;
                 }
-                int minimumWidth = layout.Padding.Horizontal + actions.Controls.Cast<Control>().Sum(button => button.Width + button.Margin.Horizontal) + 8;
+                int minimumWidth = layout.Padding.Horizontal + actions.Margin.Horizontal +
+                    actions.Controls.Cast<Control>().Sum(button => button.Width + button.Margin.Horizontal);
                 if (ClientSize.Width < minimumWidth) ClientSize = new Size(minimumWidth, ClientSize.Height);
             };
             Shown += delegate
@@ -95,6 +96,7 @@ namespace SuperTerm
 
         public void PositionBelow(Control anchor)
         {
+            popupAnchor = anchor;
             var button = anchor.RectangleToScreen(anchor.ClientRectangle);
             var area = Screen.FromRectangle(button).WorkingArea;
             int height = Math.Min(preferredHeight == 0 ? Height : preferredHeight, area.Height);
@@ -105,13 +107,14 @@ namespace SuperTerm
             SetBounds(x, y, Width, height);
         }
 
-        private ThemeButton AddAction(string text, Glyph icon, Action action)
+        private void AddAction(string text, string description, Glyph icon, Action action)
         {
             var button = Ui.Button(text, ButtonKind.Secondary, icon);
-            button.Size = new Size(text.Length * 12 + 40, 30);
+            button.Size = new Size(69, 28);
+            button.AccessibleName = description;
+            actionTips.SetToolTip(button, description);
             button.Click += delegate { action(); };
             actions.Controls.Add(button);
-            return button;
         }
 
         private void Reload()
@@ -138,7 +141,20 @@ namespace SuperTerm
                 RefreshCodes();
             }
             finally { cards.ResumeLayout(true); }
+            FitAccountList();
             status.Text = accounts.Length == 0 ? "点击「添加账号」导入二维码、链接或密钥。" : "单击验证码即可复制。";
+        }
+
+        private void FitAccountList()
+        {
+            cardViewport.Visible = accounts.Length != 0;
+            int[] rowHeights = layout.GetRowHeights();
+            int chromeHeight = Padding.Vertical + layout.Padding.Vertical + rowHeights[0] + rowHeights[1] + rowHeights[3];
+            int listHeight = accounts.Length == 0 ? 0 : cards.Padding.Vertical +
+                cards.Controls.Cast<Control>().Take(VisibleAccountLimit).Sum(card => card.Height + card.Margin.Vertical);
+            preferredHeight = chromeHeight + listHeight;
+            if (popupAnchor != null && !popupAnchor.IsDisposed) PositionBelow(popupAnchor);
+            else Height = Math.Min(preferredHeight, Screen.FromControl(this).WorkingArea.Height);
         }
 
         private void RefreshCodes()
@@ -202,7 +218,8 @@ namespace SuperTerm
             if (account == null) return;
             try
             {
-                Clipboard.SetText(account.Code(DateTimeOffset.UtcNow.ToUnixTimeSeconds()));
+                string code = account.Code(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+                Clipboard.SetDataObject(new DataObject(DataFormats.UnicodeText, code), true, 8, 35);
                 status.Text = "已复制当前验证码。";
             }
             catch (System.Runtime.InteropServices.ExternalException error) { ReportError(error); }
@@ -210,24 +227,32 @@ namespace SuperTerm
 
         private void AddAccount()
         {
-            var secret = new TextBox { UseSystemPasswordChar = true, MaxLength = 4096, AccessibleName = "MFA 链接或密钥" };
+            var secret = new TextBox { UseSystemPasswordChar = true, MaxLength = 16384, AccessibleName = "MFA 链接或密钥" };
             var name = new TextBox { MaxLength = 120, AccessibleName = "账号名称" };
             var issuer = new TextBox { MaxLength = 120, AccessibleName = "服务名称" };
             using (var dialog = new MfaEntryWindow(secret, name, issuer))
             {
                 dialog.Submit = delegate
                 {
-                    MfaAccount item = null;
+                    MfaAccount[] imported = new MfaAccount[0];
                     try
                     {
-                        item = MfaAccount.Parse(secret.Text, name.Text, issuer.Text);
-                        int added = store.Add(new[] { item });
+                        var migration = MfaMigration.IsLink(secret.Text) ? MfaMigration.Parse(secret.Text) : null;
+                        imported = migration == null ? new[] { MfaAccount.Parse(secret.Text, name.Text, issuer.Text) } :
+                            migration.Accounts.ToArray();
+                        int added = store.Add(imported);
                         Reload();
-                        status.Text = added == 0 ? "此 MFA 账号已经存在。" : "已添加 MFA 账号。";
+                        if (migration == null) status.Text = added == 0 ? "此 MFA 账号已经存在。" : "已添加 MFA 账号。";
+                        else
+                        {
+                            status.Text = "已添加 " + added + " 个账号，跳过 " + (imported.Length - added + migration.Skipped) + " 个。";
+                            if (migration.BatchIndex + 1 < migration.BatchSize)
+                                status.Text += " 请添加下一张迁移码（" + (migration.BatchIndex + 2) + "/" + migration.BatchSize + "）。";
+                        }
                         return true;
                     }
                     catch (Exception error) { dialog.ShowError(error.Message); return false; }
-                    finally { if (item != null) item.Clear(); }
+                    finally { MfaStore.Clear(imported); }
                 };
                 dialog.ShowDialog(this);
                 secret.Clear();
@@ -314,7 +339,7 @@ namespace SuperTerm
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { update.Dispose(); tips.Dispose(); MfaStore.Clear(accounts); }
+            if (disposing) { update.Dispose(); tips.Dispose(); actionTips.Dispose(); MfaStore.Clear(accounts); }
             base.Dispose(disposing);
             if (disposing) codeFont.Dispose();
         }
@@ -422,7 +447,7 @@ namespace SuperTerm
             foreach (int height in new[] { 44, 35, 42, 42, 42, 40, 43, 42 })
                 layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             AddWide(layout, Caption(Text, false), 0);
-            AddWide(layout, Ui.Label("粘贴 otpauth 链接、填写 Base32 密钥，或读取二维码图片。", Ui.Muted), 1);
+            AddWide(layout, Ui.Label("支持 TOTP 二维码、Google 验证器迁移码、链接和 Base32 密钥。", Ui.Muted), 1);
             SettingsWindow.AddRow(layout, 2, "链接或密钥", new DialogField(secret));
             SettingsWindow.AddRow(layout, 3, "账号", new DialogField(account));
             SettingsWindow.AddRow(layout, 4, "服务（可选）", new DialogField(issuer));
@@ -432,12 +457,11 @@ namespace SuperTerm
             {
                 try
                 {
-                    using (var picker = new OpenFileDialog { Title = "选择 TOTP 二维码图片",
+                    using (var picker = new OpenFileDialog { Title = "选择 MFA 二维码图片",
                         Filter = "图片文件|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff" })
                     {
                         if (picker.ShowDialog(this) != DialogResult.OK) return;
                         secret.Text = ReadQr(picker.FileName);
-                        error.Text = "";
                     }
                 }
                 catch (Exception failure) { ShowError(failure.Message); }
@@ -450,6 +474,13 @@ namespace SuperTerm
             layout.Controls.Add(sources, 1, 5);
             error.MaximumSize = new Size(530, 0);
             AddWide(layout, error, 6);
+            secret.TextChanged += delegate
+            {
+                bool migration = MfaMigration.IsLink(secret.Text);
+                account.Enabled = issuer.Enabled = !migration;
+                error.ForeColor = Ui.Muted;
+                error.Text = migration ? "已识别 Google 验证器迁移码，点击添加可导入其中的 TOTP 账号。" : "";
+            };
             var footer = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, FlowDirection = FlowDirection.RightToLeft };
             var save = Ui.Button("添加", ButtonKind.Primary);
             var cancel = Ui.Button("取消", ButtonKind.Secondary);
@@ -463,7 +494,7 @@ namespace SuperTerm
             CancelButton = cancel;
         }
 
-        public void ShowError(string message) { error.Text = message; }
+        public void ShowError(string message) { error.ForeColor = Ui.Red; error.Text = message; }
 
         private async Task ScanScreen(TextBox secret)
         {
@@ -482,7 +513,6 @@ namespace SuperTerm
                 if (!IsDisposed)
                 {
                     if (value != null) secret.Text = value;
-                    error.Text = "";
                 }
             }
             catch (Exception failure) { if (!IsDisposed) ShowError(failure.Message); }
@@ -506,8 +536,8 @@ namespace SuperTerm
                     {
                         var codes = MfaScreenScan.Decode(bitmap);
                         if (codes.Length == 0)
-                            throw new InvalidDataException("图片中没有可读取的单账号 TOTP 二维码。");
-                        if (codes.Length > 1) throw new InvalidDataException("图片包含多个 TOTP 二维码，请使用屏幕框选或裁剪后导入。");
+                            throw new InvalidDataException("图片中未识别到 TOTP 或 Google 验证器迁移二维码。");
+                        if (codes.Length > 1) throw new InvalidDataException("图片包含多个 MFA 二维码，请使用屏幕框选或裁剪后导入。");
                         return codes[0];
                     }
                 }

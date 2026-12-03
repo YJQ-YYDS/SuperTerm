@@ -12,6 +12,7 @@ namespace SuperTerm
     internal sealed partial class FileTransferPane : UserControl
     {
         private readonly RemoteFiles remote;
+        private readonly RemoteFiles leftRemote;
         private readonly string endpoint;
         private readonly NetworkProtocol? fixedProtocol;
         private readonly TextBox address = new TextBox();
@@ -26,28 +27,36 @@ namespace SuperTerm
         private readonly Label localSummary = Ui.Label("", Ui.Muted);
         private readonly Label remoteSummary = Ui.Label("", Ui.Muted);
         private readonly ComboBox protocol = Ui.Choice("SFTP", "SCP");
-        private readonly FlowLayoutPanel actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false };
+        private readonly FlowLayoutPanel actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true };
         private readonly ToolTip hints = new ToolTip();
         private readonly CancellationTokenSource browseCancellation = new CancellationTokenSource();
         private readonly CancellationToken browseToken;
         private Task cancelBrowse;
         private RemoteFile[] draggingRemote;
+        private bool draggingFromLeft;
         private bool busy, closing, remoteConnected, everConnected;
         private string current, localDirectory, idleText = "";
         private int localBrowseGeneration;
+        private int leftRemoteOperations;
         private ListViewItem[] localEntries = new ListViewItem[0];
         private ListViewItem[] remoteEntries = new ListViewItem[0];
         private readonly FileSort localSort = new FileSort(), remoteSort = new FileSort();
         private string localTotals = "", remoteTotals = "";
+        private string leftDirectoryError, rightDirectoryError;
         private ImageList fileIcons;
 
         public FileTransferPane(SshAccess access, string endpoint)
             : this(new RemoteFiles(access, true), endpoint, null) { }
 
         public FileTransferPane(RemoteFiles remote, string endpoint, NetworkProtocol? fixedProtocol)
+            : this(remote, endpoint, fixedProtocol, null, null) { }
+
+        public FileTransferPane(RemoteFiles remote, string endpoint, NetworkProtocol? fixedProtocol,
+            RemoteFiles leftRemote, string leftEndpoint)
         {
             browseToken = browseCancellation.Token;
             this.remote = remote;
+            this.leftRemote = leftRemote;
             this.endpoint = endpoint;
             this.fixedProtocol = fixedProtocol;
             Dock = DockStyle.Fill;
@@ -68,7 +77,8 @@ namespace SuperTerm
             if (!fixedProtocol.HasValue) actions.Controls.Add(protocol);
             upload.Click += async delegate { await UploadSelected(); };
             download.Click += async delegate { await DownloadSelected(); };
-            AddAction("选择文件上传…", Glyph.Folder, async delegate { await PickUpload(); });
+            if (leftRemote == null) AddAction("选择文件上传…", Glyph.Folder, async delegate { await PickUpload(); });
+            else { upload.Text = "复制到右侧"; download.Text = "复制到左侧"; }
             layout.Controls.Add(actions, 0, 1);
 
             var sides = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2, Margin = Padding.Empty };
@@ -76,9 +86,9 @@ namespace SuperTerm
             sides.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
             sides.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             sides.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
-            sides.Controls.Add(FileBrowser("本地", localAddress, localList,
+            sides.Controls.Add(FileBrowser(leftRemote == null ? "本地" : "首台服务器 · " + leftEndpoint, localAddress, localList,
                 () => BrowseLocal(localAddress.Text), BrowseLocalParent,
-                () => BrowseLocal(localDirectory ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), false), 0, 0);
+                () => BrowseLocal(localDirectory ?? (leftRemote == null ? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile) : null)), false), 0, 0);
             var serverBrowser = FileBrowser("服务器", address, files,
                 async () => await Browse(address.Text),
                 async () => await Browse(current == null || current == "/" ? current : current + "/.."),
@@ -120,6 +130,9 @@ namespace SuperTerm
                 try
                 {
                     int browserWidth = MinimumBrowserWidth;
+                    int toolbarWidth = Math.Max(browserWidth, viewport.Width - SystemInformation.VerticalScrollBarWidth);
+                    layout.RowStyles[1].Height = Math.Max(Font.Height + 16,
+                        actions.GetPreferredSize(new Size(toolbarWidth - actions.Margin.Horizontal, 0)).Height + actions.Margin.Vertical);
                     bool narrow = viewport.Width < browserWidth * 2 + layout.Padding.Horizontal + SystemInformation.VerticalScrollBarWidth;
                     if (narrow != stacked)
                     {
@@ -200,6 +213,12 @@ namespace SuperTerm
             files.DragDrop += async delegate(object sender, DragEventArgs e)
             {
                 EndDropPreview();
+                if (leftRemote != null)
+                {
+                    var entries = draggingFromLeft ? DroppedRemoteFiles(e) : null;
+                    if (entries != null) await Relay(entries, true);
+                    return;
+                }
                 var paths = DroppedLocalFiles(e);
                 if (paths != null) await Upload(paths, true);
             };
@@ -220,6 +239,16 @@ namespace SuperTerm
             };
             localList.ItemDrag += delegate
             {
+                if (leftRemote != null)
+                {
+                    var selection = SelectedEntries(false);
+                    if (selection.Length == 0) return;
+                    draggingRemote = selection;
+                    draggingFromLeft = true;
+                    try { localList.DoDragDrop(selection, DragDropEffects.Copy); }
+                    finally { draggingRemote = null; draggingFromLeft = false; }
+                    return;
+                }
                 var paths = LocalSelection();
                 if (paths.Length != 0) localList.DoDragDrop(new DataObject(DataFormats.FileDrop, paths), DragDropEffects.Copy);
             };
@@ -229,7 +258,7 @@ namespace SuperTerm
             localList.DragDrop += async delegate(object sender, DragEventArgs e)
             {
                 EndDropPreview();
-                var entries = DroppedRemoteFiles(e);
+                var entries = draggingFromLeft ? null : DroppedRemoteFiles(e);
                 if (entries != null) await Download(entries);
             };
             localList.ItemActivate += delegate
@@ -242,7 +271,8 @@ namespace SuperTerm
             files.SelectedIndexChanged += delegate { TransferSelectionChanged(files, localList); };
             BindSort(localList, localSort);
             BindSort(files, remoteSort);
-            BindFileMenu(localList, false);
+            if (leftRemote == null) BindFileMenu(localList, false);
+            else BindLeftRemoteFileMenu();
             BindFileMenu(files, true);
             UpdateTransferButtons();
         }
@@ -252,7 +282,7 @@ namespace SuperTerm
             get { return fixedProtocol ?? (protocol.SelectedIndex == 1 ? NetworkProtocol.Scp : NetworkProtocol.Sftp); }
         }
 
-        public bool IsBusy { get { return busy; } }
+        public bool IsBusy { get { return busy || leftRemoteOperations != 0; } }
         public Action ConnectionVerified { private get; set; }
         public event Action ConnectionEstablished;
         private int MinimumBrowserWidth { get { return Math.Max(280, 19 * Font.Height); } }
@@ -278,8 +308,9 @@ namespace SuperTerm
 
         public async void LoadDirectory()
         {
-            BrowseLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            if (leftRemote == null) BrowseLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
             await Browse(null);
+            if (leftRemote != null) BrowseLocal(null);
         }
         public void Stop()
         {
@@ -294,11 +325,20 @@ namespace SuperTerm
 
         public async void Reconnect()
         {
-            if (closing || busy) return;
+            if (closing || IsBusy) return;
             remoteConnected = false;
             string directory = current;
             NetworkProtocol transport = SelectedProtocol;
-            await Run("正在重新连接…", () => remote.List(directory, transport, browseToken), ApplyDirectory);
+            await Run("正在重新连接…", () =>
+            {
+                if (leftRemote != null) leftRemote.ReconnectSftp(browseToken);
+                remote.ReconnectSftp(browseToken);
+                return remote.List(directory, transport, browseToken);
+            }, result =>
+            {
+                ApplyDirectory(result);
+                if (leftRemote != null) BrowseLocal(localDirectory);
+            }, error => ReportDirectoryError(true, error));
         }
 
         private static ListView MakeList(string name)
@@ -451,7 +491,7 @@ namespace SuperTerm
             using (var prompt = new FolderDialog("新建" + entry, destination, new DialogField(name), "创建"))
             {
                 prompt.Shown += delegate { name.Focus(); };
-                prompt.Submit = () => ValidateEntryName(name.Text, server, prompt);
+                prompt.Submit = () => ValidateEntryName(name.Text, server || leftRemote != null, prompt);
                 if (prompt.ShowDialog(this) != DialogResult.OK || closing) return;
                 if (server)
                 {
@@ -465,6 +505,21 @@ namespace SuperTerm
                     {
                         ApplyDirectory(entries);
                         status.Text = "已创建" + entry;
+                    });
+                }
+                else if (leftRemote != null)
+                {
+                    string entryName = name.Text;
+                    QueueLeftRemote(() =>
+                    {
+                        browseToken.ThrowIfCancellationRequested();
+                        leftRemote.CreateEntry(destination, entryName, folder, NetworkProtocol.Sftp);
+                        return true;
+                    }, (created, error) =>
+                    {
+                        if (closing) return;
+                        if (error != null) ShowError(error);
+                        else if (localDirectory == destination) BrowseLocal(destination);
                     });
                 }
                 else
@@ -493,6 +548,8 @@ namespace SuperTerm
         {
             if (disposing)
             {
+                remote.CloseSftp();
+                if (leftRemote != null) leftRemote.CloseSftp();
                 if (cancelBrowse == null) browseCancellation.Dispose();
                 else cancelBrowse.ContinueWith(task => browseCancellation.Dispose(), TaskScheduler.Default);
                 hints.Dispose();
@@ -514,8 +571,21 @@ namespace SuperTerm
 
         private void BrowseLocal(string directory)
         {
-            if (String.IsNullOrWhiteSpace(directory) || closing) return;
+            if (closing || (leftRemote == null && String.IsNullOrWhiteSpace(directory))) return;
             int generation = ++localBrowseGeneration;
+            if (leftRemote != null)
+            {
+                QueueLeftRemote(() => leftRemote.List(directory, NetworkProtocol.Sftp, browseToken), (result, error) =>
+                {
+                    if (closing || generation != localBrowseGeneration) return;
+                    if (error != null) { ReportDirectoryError(false, error); return; }
+                    leftDirectoryError = null;
+                    localDirectory = localAddress.Text = result.Path;
+                    ReplaceItems(localList, result.Files.Select(MakeFileItem).ToArray());
+                    UpdateTransferButtons();
+                });
+                return;
+            }
             Queue(delegate
             {
                 directory = Path.GetFullPath(directory);
@@ -607,6 +677,11 @@ namespace SuperTerm
         private void BrowseLocalParent()
         {
             if (localDirectory == null) return;
+            if (leftRemote != null)
+            {
+                if (localDirectory != "/") BrowseLocal(localDirectory + "/..");
+                return;
+            }
             var parent = Directory.GetParent(localDirectory);
             if (parent != null) BrowseLocal(parent.FullName);
         }
@@ -668,6 +743,14 @@ namespace SuperTerm
         {
             bool local = list == localList;
             var summary = local ? localSummary : remoteSummary;
+            string error = local ? leftDirectoryError : rightDirectoryError;
+            summary.ForeColor = error == null ? Ui.Muted : Ui.Red;
+            if (error != null)
+            {
+                summary.Text = error;
+                hints.SetToolTip(summary, error);
+                return;
+            }
             string total = local ? localTotals : remoteTotals;
             int count = local ? localEntries.Length : remoteEntries.Length;
             string visible = list.Items.Count == count ? "" : " · 显示 " + list.Items.Count + " 项";
@@ -687,6 +770,17 @@ namespace SuperTerm
         {
             var button = Ui.Button(text, ButtonKind.Quiet, glyph);
             button.Size = new Size(130, 28);
+            Action fit = delegate
+            {
+                if (!button.IsHandleCreated) return;
+                using (var graphics = button.CreateGraphics())
+                {
+                    Size needed = button.ContentSize(graphics);
+                    button.Size = new Size(Math.Max(button.Width, needed.Width), Math.Max(button.Height, needed.Height));
+                }
+            };
+            button.HandleCreated += delegate { fit(); };
+            button.FontChanged += delegate { fit(); };
             button.Click += action;
             actions.Controls.Add(button);
         }
@@ -720,14 +814,21 @@ namespace SuperTerm
 
         private void PreviewUpload(object sender, DragEventArgs e)
         {
+            if (leftRemote != null)
+            {
+                var entries = draggingFromLeft ? DroppedRemoteFiles(e) : null;
+                PreviewDrop(e, entries != null && entries.Length != 0, "松开鼠标，复制到 " + current);
+                return;
+            }
             var paths = DroppedLocalFiles(e);
             PreviewDrop(e, paths != null && paths.Length != 0, "松开鼠标，上传到 " + current);
         }
 
         private void PreviewDownload(object sender, DragEventArgs e)
         {
-            var entries = DroppedRemoteFiles(e);
-            PreviewDrop(e, entries != null && entries.Length != 0, "松开鼠标，下载到 " + localDirectory);
+            var entries = draggingFromLeft ? null : DroppedRemoteFiles(e);
+            PreviewDrop(e, entries != null && entries.Length != 0,
+                (leftRemote == null ? "松开鼠标，下载到 " : "松开鼠标，复制到 ") + localDirectory);
         }
 
         private void PreviewDrop(DragEventArgs e, bool accepted, string message)
@@ -759,13 +860,15 @@ namespace SuperTerm
                 return Task.FromResult(0);
             }
             var transport = SelectedProtocol;
-            return Run("正在读取服务器目录…", () => remote.List(directory, transport, browseToken), ApplyDirectory);
+            return Run("正在读取服务器目录…", () => remote.List(directory, transport, browseToken), ApplyDirectory,
+                error => ReportDirectoryError(true, error));
         }
 
         private void ApplyDirectory(RemoteDirectory entries)
         {
             bool established = !remoteConnected;
             everConnected = remoteConnected = true;
+            rightDirectoryError = null;
             current = address.Text = entries.Path;
             ReplaceItems(files, entries.Files.Select(MakeFileItem).ToArray());
             status.Text = "";
@@ -777,6 +880,7 @@ namespace SuperTerm
 
         private Task UploadSelected()
         {
+            if (leftRemote != null) return Relay(SelectedEntries(false), true);
             var paths = LocalSelection();
             if (paths.Length == 0) { status.Text = "请先选择本地文件。"; return Task.FromResult(0); }
             return Upload(paths, true);
@@ -825,6 +929,7 @@ namespace SuperTerm
 
         private Task Download(RemoteFile[] selected)
         {
+            if (leftRemote != null) return Relay(selected, false);
             if (closing || !remoteConnected || localDirectory == null || selected.Length == 0) return Task.FromResult(0);
             var transport = SelectedProtocol;
             string folder = localDirectory;
@@ -868,7 +973,7 @@ namespace SuperTerm
             })).ToArray());
         }
 
-        private Task Run<T>(string message, Func<T> action, Action<T> completed)
+        private Task Run<T>(string message, Func<T> action, Action<T> completed, Action<Exception> failed = null)
         {
             if (busy || closing) return Task.FromResult(0);
             busy = true;
@@ -885,7 +990,8 @@ namespace SuperTerm
                     if (error != null)
                     {
                         if (IsConnectionFailure(error)) remoteConnected = false;
-                        ShowError(error);
+                        if (failed == null) ShowError(error);
+                        else failed(error);
                     }
                     else completed(result);
                 }
@@ -921,6 +1027,16 @@ namespace SuperTerm
         {
             status.ForeColor = Ui.Red;
             status.Text = idleText = error.Message;
+        }
+
+        private void ReportDirectoryError(bool server, Exception error)
+        {
+            string side = server ? (leftRemote != null ? "目标服务器" : endpoint) : "首台服务器";
+            string message = side + "目录读取失败 · " + error.Message;
+            if (server) rightDirectoryError = message;
+            else leftDirectoryError = message;
+            UpdateDirectorySummary(server ? files : localList);
+            ShowError(new IOException(message, error));
         }
 
         private static string SafeFileName(string name)

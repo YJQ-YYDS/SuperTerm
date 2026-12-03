@@ -51,11 +51,13 @@ namespace SuperTerm
             var cancel = Ui.Button("取消", ButtonKind.Secondary);
             submit.Size = cancel.Size = new Size(80, 30);
             cancel.DialogResult = DialogResult.Cancel;
+            cancel.Click += delegate { Close(); };
             submit.Click += delegate
             {
-                if (cancellationToken.IsCancellationRequested) { DialogResult = DialogResult.Cancel; return; }
+                if (cancellationToken.IsCancellationRequested) { Close(); return; }
                 for (int index = 0; index < prompts.Length; index++) prompts[index].Response = responses[index].Text;
                 DialogResult = DialogResult.OK;
+                Close();
             };
             commands.Controls.AddRange(new Control[] { submit, cancel });
             layout.Controls.Add(commands, 0, 3);
@@ -66,7 +68,7 @@ namespace SuperTerm
             var checkCancellation = new System.Windows.Forms.Timer { Interval = 150 };
             checkCancellation.Tick += delegate
             {
-                if (cancellationToken.IsCancellationRequested) DialogResult = DialogResult.Cancel;
+                if (cancellationToken.IsCancellationRequested) Close();
             };
             Shown += delegate
             {

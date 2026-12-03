@@ -42,6 +42,24 @@ namespace SuperTerm
             Apply(false);
         }
 
+        public int FitButtons(Graphics graphics)
+        {
+            SuspendLayout();
+            int width = Padding.Horizontal;
+            try
+            {
+                foreach (ThemeButton button in Controls)
+                {
+                    var content = button.ContentSize(graphics);
+                    button.Width = Math.Max(button.Width, content.Width);
+                    button.Height = Math.Max(button.Height, content.Height);
+                    width += button.Width + button.Margin.Horizontal;
+                }
+                return width;
+            }
+            finally { ResumeLayout(true); }
+        }
+
         public void SetInterruptEnabled(bool enabled)
         {
             if (interrupt != null) interrupt.Enabled = enabled;
@@ -139,8 +157,14 @@ namespace SuperTerm
         {
             if (!IsHandleCreated) return;
             float scale;
-            using (Graphics graphics = CreateGraphics()) scale = graphics.DpiY / 96f;
-            int minimum = (int)Math.Round(toolsWidth * scale);
+            int minimum;
+            using (Graphics graphics = CreateGraphics())
+            {
+                scale = graphics.DpiY / 96f;
+                minimum = (int)Math.Round(toolsWidth * scale);
+                var toolbar = tools as TerminalToolbar;
+                if (toolbar != null) minimum = Math.Max(minimum, toolbar.FitButtons(graphics));
+            }
             bool wasNarrow = narrow;
             narrow = Width - toggle.Width < minimum;
             if (wasNarrow != narrow) expandedWhenNarrow = false;

@@ -521,11 +521,13 @@ namespace SuperTerm
                 if (catalog.Sessions.Count == 0 && catalog.Folders.Count == 0) { status.Text = "没有可导出的会话或目录。"; return; }
                 var selectedProfile = SelectedProfile;
                 bool includePasswords, includeKeys, encrypt;
+                SessionExportFormat format;
                 using (var scope = new SessionExportWindow(catalog, selectedProfile == null ? (Guid?)null : selectedProfile.Id,
                     SelectedFolder, sessionIcons, DescribeSavedSession))
                 {
                     if (scope.ShowDialog(this) != DialogResult.OK) return;
                     catalog = scope.Selection;
+                    format = scope.Format;
                     includePasswords = scope.IncludePasswords;
                     includeKeys = scope.IncludeKeys;
                     encrypt = scope.Encrypt;
@@ -538,17 +540,28 @@ namespace SuperTerm
                         password = secret.Password;
                     }
                 string timestamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
-                using (var dialog = new SaveFileDialog { Filter = Program.DisplayName + " 会话包 (*.zip)|*.zip",
-                    FileName = Program.DisplayName + "-sessions_" + timestamp + ".zip",
+                string extension = ExternalSessionExport.Extension(format);
+                string destination = format == SessionExportFormat.SecureCrt ? "SecureCRT" : format.ToString();
+                using (var dialog = new SaveFileDialog { Filter = destination + " 会话文件 (*." + extension + ")|*." + extension,
+                    AddExtension = true, DefaultExt = extension, FileName = destination + "-sessions_" + timestamp + "." + extension,
                     Title = "保存会话导出包", OverwritePrompt = true, RestoreDirectory = true })
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
                     string path = dialog.FileName;
                     status.Text = "正在导出会话…";
-                    await Task.Run(() => ProfileStore.WriteAtomically(path,
-                        stream => SessionArchive.Export(stream, catalog, password, includePasswords, includeKeys)));
+                    await Task.Run(() => ProfileStore.WriteAtomically(path, stream =>
+                    {
+                        if (format == SessionExportFormat.SuperTerm) SessionArchive.Export(stream, catalog, password, includePasswords, includeKeys);
+                        else ExternalSessionExport.Write(stream, catalog, format);
+                    }));
                 }
-                if (!IsDisposed) status.Text = "已导出 " + catalog.Sessions.Count + " 个会话、" + catalog.Folders.Count + " 个目录";
+                if (!IsDisposed)
+                {
+                    int exported = catalog.Sessions.Count(profile => ExternalSessionExport.Supports(format, profile));
+                    int skipped = catalog.Sessions.Count - exported;
+                    status.Text = "已导出 " + exported + " 个会话" + (format == SessionExportFormat.SuperTerm
+                        ? "、" + catalog.Folders.Count + " 个目录" : skipped > 0 ? " · 跳过 " + skipped + " 个不兼容的会话" : "");
+                }
             }
             catch (Exception ex) { if (!IsDisposed) { status.Text = "导出会话失败"; Warn(ex.Message); } }
             finally { exchangingSessions = false; }
@@ -698,14 +711,17 @@ namespace SuperTerm
         private readonly Label error = Ui.Label("", Ui.Red);
         public Func<bool> Submit;
 
-        public FolderDialog(string title, string detail, Control input, string action) : base(false)
+        public FolderDialog(string title, string detail, Control input, string action)
+            : this(title, detail, input, action, 440, 39) { }
+
+        public FolderDialog(string title, string detail, Control input, string action, int width, int inputRowHeight) : base(false)
         {
             Text = title;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
-            ClientSize = new Size(440, 190);
+            ClientSize = new Size(width, 151 + inputRowHeight);
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5, Padding = new Padding(13, 0, 13, 8) };
-            foreach (int height in new[] { 44, 27, 39, 29, 39 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            foreach (int height in new[] { 44, 27, inputRowHeight, 29, 39 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             var label = Ui.Label(detail, Ui.Muted);
             label.AutoSize = false;
             label.AutoEllipsis = true;

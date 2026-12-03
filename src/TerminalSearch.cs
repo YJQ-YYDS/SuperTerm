@@ -17,6 +17,7 @@ namespace SuperTerm
         {
             int dropped = buffer.SetHistoryLimit(limit);
             if (dropped == 0) return;
+            retainedLineCount = -1;
             ClearHistoryImages();
             if (!buffer.Alternate)
             {

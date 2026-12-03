@@ -15,7 +15,7 @@ namespace SuperTerm
     {
         private readonly Queue<TransferJob> pendingTransfers = new Queue<TransferJob>();
         private readonly ListView transferList = new ListView { Dock = DockStyle.Fill, View = View.Details,
-            FullRowSelect = true, HeaderStyle = ColumnHeaderStyle.Nonclickable, BorderStyle = BorderStyle.None,
+            FullRowSelect = true, MultiSelect = false, HeaderStyle = ColumnHeaderStyle.Nonclickable, BorderStyle = BorderStyle.None,
             AccessibleName = "传输任务", ShowItemToolTips = true };
         private readonly ThemeButton transferToggle = Ui.Button("传输队列", ButtonKind.Secondary, Glyph.FileTransfer);
         private readonly Timer transferTimer = new Timer { Interval = 250 };
@@ -120,6 +120,14 @@ namespace SuperTerm
             var menu = Ui.FieldMenu(false);
             var cancel = new ToolStripMenuItem("取消任务");
             var retry = new ToolStripMenuItem("重试任务");
+            transferList.MouseDown += delegate(object sender, MouseEventArgs args)
+            {
+                if (args.Button != MouseButtons.Right) return;
+                var row = transferList.GetItemAt(args.X, args.Y);
+                transferList.SelectedIndices.Clear();
+                if (row == null) return;
+                row.Selected = row.Focused = true;
+            };
             cancel.Click += delegate
             {
                 if (transferList.SelectedItems.Count == 0) return;

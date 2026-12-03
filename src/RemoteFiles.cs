@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using Renci.SshNet;
+using Renci.SshNet.Common;
 using Renci.SshNet.Sftp;
 
 namespace SuperTerm
@@ -17,11 +18,52 @@ namespace SuperTerm
         private readonly SessionProfile profile;
         private readonly NetworkCredential ftpCredential;
         private readonly bool browseScpOverSftp;
+        private SftpConnectionCache sftpCache;
 
         public RemoteFiles(SshAccess ssh, bool browseScpOverSftp)
         {
             this.ssh = ssh;
             this.browseScpOverSftp = browseScpOverSftp;
+        }
+
+        public RemoteFiles ReuseSftp(Func<SshTerminal> getTerminal, bool requireTerminal = false)
+        {
+            sftpCache = new SftpConnectionCache(token =>
+            {
+                token.ThrowIfCancellationRequested();
+                var terminal = getTerminal == null ? null : getTerminal();
+                if (requireTerminal)
+                {
+                    if (terminal == null || !terminal.Ready)
+                        throw new SshConnectionException("跳板 SSH 连接不可用，请先恢复首台服务器的连接。");
+                    return terminal.OpenSftpChannel();
+                }
+                if (terminal != null)
+                {
+                    try { return terminal.OpenSftpChannel(); }
+                    catch (Exception error)
+                    {
+                        if (!(error is SshException || error is IOException)) throw;
+                        token.ThrowIfCancellationRequested();
+                    }
+                }
+                return ssh.OpenSftp(token);
+            });
+            return this;
+        }
+
+        public void CloseSftp() { if (sftpCache != null) sftpCache.Dispose(); }
+
+        public void ReconnectSftp(CancellationToken cancellation)
+        {
+            if (sftpCache != null) sftpCache.Reset(cancellation);
+        }
+
+        private SftpUse OpenSftp(CancellationToken cancellation)
+        {
+            if (sftpCache != null) return sftpCache.Open(cancellation);
+            var client = ssh.OpenSftp(cancellation);
+            return new SftpUse(client, discard => client.Dispose());
         }
 
         public RemoteFiles(SessionProfile profile, string password)
@@ -53,18 +95,27 @@ namespace SuperTerm
             }
             if (protocol == NetworkProtocol.Scp && !browseScpOverSftp)
                 return ListScp(directory, cancellation);
-            using (var sftp = ssh.OpenSftp(cancellation))
-            using (cancellation.Register(() =>
+            using (var lease = OpenSftp(cancellation))
+            using (cancellation.Register(lease.Interrupt))
             {
-                try { sftp.Disconnect(); }
-                catch (Exception) { }
-            }))
-            {
-                sftp.ChangeDirectory(String.IsNullOrWhiteSpace(directory) ? sftp.WorkingDirectory : directory);
-                return new RemoteDirectory(sftp.WorkingDirectory, sftp.ListDirectory(".")
+                var sftp = lease.Client;
+                bool home = String.IsNullOrWhiteSpace(directory);
+                try { return ListSftp(sftp, home ? sftp.WorkingDirectory : directory); }
+                catch (Exception error)
+                {
+                    if (!home || sftp.WorkingDirectory == "/" ||
+                        !(error is SftpPermissionDeniedException || error is SftpPathNotFoundException)) throw;
+                    return ListSftp(sftp, "/");
+                }
+            }
+        }
+
+        private static RemoteDirectory ListSftp(SftpClient sftp, string path)
+        {
+            sftp.ChangeDirectory(path);
+            return new RemoteDirectory(sftp.WorkingDirectory, sftp.ListDirectory(sftp.WorkingDirectory)
                     .Where(item => item.Name != "." && item.Name != "..")
                     .Select(FromSftp).ToArray());
-            }
         }
 
         private static RemoteFile FromSftp(ISftpFile item)
@@ -144,8 +195,9 @@ namespace SuperTerm
             cancellationToken.ThrowIfCancellationRequested();
             if (protocol == NetworkProtocol.Sftp)
             {
-                using (var client = ssh.OpenSftp(cancellationToken))
+                using (var lease = OpenSftp(cancellationToken))
                 {
+                    var client = lease.Client;
                     if (localPaths.Any(local => client.Exists(Join(remoteDirectory, Path.GetFileName(local)))))
                         throw new IOException("对端目录已有同名文件，请更换文件名或目标目录。");
                     foreach (string local in localPaths)
@@ -253,8 +305,9 @@ namespace SuperTerm
                 }
             }
             else if (protocol == NetworkProtocol.Sftp)
-                using (var client = ssh.OpenSftp(cancellationToken))
+                using (var lease = OpenSftp(cancellationToken))
                 {
+                    var client = lease.Client;
                     var report = progress == null ? null : new TransferProgress<DownloadFileProgressReport>(
                         change => progress((long)change.TotalBytesDownloaded, -1));
                     client.DownloadFileAsync(path, destination, report, cancellationToken).GetAwaiter().GetResult();
@@ -329,8 +382,9 @@ namespace SuperTerm
             }
             else
             {
-                using (var client = ssh.OpenSftp())
+                using (var lease = OpenSftp(CancellationToken.None))
                 {
+                    var client = lease.Client;
                     if (folder) client.CreateDirectory(path);
                     else using (client.Open(path, FileMode.CreateNew, FileAccess.Write)) { }
                 }

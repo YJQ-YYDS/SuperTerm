@@ -381,7 +381,8 @@ namespace SuperTerm
         {
             var selection = SelectedEntries(server);
             if (selection.Length == 0 || closing || current == null || localDirectory == null) return;
-            if (server) await Download(selection);
+            if (leftRemote != null) await Relay(selection, !server);
+            else if (server) await Download(selection);
             else await Upload(selection.Select(item => item.Path).ToArray(), true);
         }
 
@@ -499,14 +500,14 @@ namespace SuperTerm
             var item = selection[0];
             try
             {
-                if (!server)
+                if (!server && leftRemote == null)
                 {
                     FileSystemInfo info = item.Directory ? (FileSystemInfo)new DirectoryInfo(item.Path) : new FileInfo(item.Path);
                     if (!info.Exists) throw new IOException("本地项目已不存在，请刷新目录。");
                     item = FromLocal(info);
                 }
                 var details = new TextBox { ReadOnly = true, Multiline = true, WordWrap = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical,
-                    Text = PropertiesText(item, server) };
+                    Text = PropertiesText(item, server || leftRemote != null) };
                 using (var dialog = new FileTextWindow("属性 · " + item.Name, details))
                     dialog.ShowDialog(this);
             }

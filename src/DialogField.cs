@@ -7,11 +7,15 @@ namespace SuperTerm
 {
     internal sealed class DialogField : Panel
     {
-        private readonly TextBox input;
+        private readonly TextBoxBase input;
+        private readonly Control margin;
 
-        public DialogField(TextBox input)
+        public DialogField(TextBoxBase input) : this(input, null) { }
+
+        public DialogField(TextBoxBase input, Control margin)
         {
             this.input = input;
+            this.margin = margin;
             Height = 34;
             Margin = new Padding(3, 2, 3, 2);
             Anchor = AnchorStyles.Left | AnchorStyles.Right;
@@ -23,6 +27,11 @@ namespace SuperTerm
             input.BackColor = Ui.Field;
             input.Dock = DockStyle.None;
             Controls.Add(input);
+            if (margin != null)
+            {
+                Controls.Add(margin);
+                margin.MouseDown += delegate { input.Focus(); };
+            }
             input.GotFocus += delegate { Invalidate(); };
             input.LostFocus += delegate { Invalidate(); };
             MouseDown += delegate { input.Focus(); };
@@ -32,9 +41,18 @@ namespace SuperTerm
         {
             base.OnLayout(e);
             if (input == null) return;
-            int inset = Math.Max(9, Height / 4);
-            int height = input.PreferredHeight;
-            input.SetBounds(inset, (Height - height) / 2, Math.Max(1, Width - 2 * inset), height);
+            int inset = input.Multiline ? Math.Max(9, Font.Height / 2) : Math.Max(9, Height / 4);
+            int height = input.Multiline ? Math.Max(1, Height - 2 * inset) : input.PreferredHeight;
+            int top = (Height - height) / 2;
+            int left = inset;
+            if (margin != null)
+            {
+                int available = Math.Max(0, Width - 2 * inset - 1);
+                int marginWidth = Math.Min(margin.GetPreferredSize(Size.Empty).Width, available);
+                margin.SetBounds(left, top, marginWidth, height);
+                left += marginWidth + Math.Max(4, Font.Height / 4);
+            }
+            input.SetBounds(left, top, Math.Max(1, Width - inset - left), height);
         }
 
         protected override void OnPaint(PaintEventArgs e)

@@ -30,6 +30,9 @@ namespace SuperTerm
         public bool CommandHints = true;
         public bool AddToStartMenu = true;
         public bool HideCommandShortcutBar;
+        internal const int DefaultCommandShortcutsPerRow = 8;
+        internal const int MaxCommandShortcutsPerRow = 20;
+        public int CommandShortcutsPerRow = DefaultCommandShortcutsPerRow;
         public bool HideOpenConsoleButton;
         public bool HideMfaButton;
         public string LocalTerminalDirectory = "";
@@ -59,6 +62,8 @@ namespace SuperTerm
                     result.CommandHints = !options.Contains(CommandHintsDisabled);
                     result.AddToStartMenu = !options.Contains(StartMenuDisabled);
                     result.HideCommandShortcutBar = options.Contains(CommandShortcutBarHidden);
+                    result.CommandShortcutsPerRow = ReadNumber(options, "CommandShortcutsPerRow=", 0,
+                        MaxCommandShortcutsPerRow, DefaultCommandShortcutsPerRow);
                     result.HideOpenConsoleButton = options.Contains(OpenConsoleHidden);
                     result.HideMfaButton = options.Contains(MfaHidden);
                     var directory = options.FirstOrDefault(line => line.StartsWith(LocalDirectoryOption, StringComparison.Ordinal));
@@ -118,6 +123,7 @@ namespace SuperTerm
                     if (!CommandHints) writer.WriteLine(CommandHintsDisabled);
                     if (!AddToStartMenu) writer.WriteLine(StartMenuDisabled);
                     if (HideCommandShortcutBar) writer.WriteLine(CommandShortcutBarHidden);
+                    writer.WriteLine("CommandShortcutsPerRow=" + CommandShortcutsPerRow.ToString(CultureInfo.InvariantCulture));
                     if (HideOpenConsoleButton) writer.WriteLine(OpenConsoleHidden);
                     if (HideMfaButton) writer.WriteLine(MfaHidden);
                     if (LocalTerminalDirectory.Length != 0) writer.WriteLine(LocalDirectoryOption + LocalTerminalDirectory);
@@ -239,13 +245,16 @@ namespace SuperTerm
                     window.setSidebarCollapsed(preferences.CollapseSessions);
                 foreach (var workspace in window.workspaces.Values)
                 {
-                    if (workspace.View != null) workspace.View.SetHistoryLimit(preferences.ScrollbackLines);
+                    if (workspace.View != null)
+                    {
+                        workspace.View.SetHistoryLimit(preferences.ScrollbackLines);
+                        workspace.View.LocalInputUndo = preferences.RemoteInputUndo;
+                    }
                     window.UpdateCommandHints(workspace);
                     if (preferences.AutoReconnectAttempts == 0) window.CancelAutoReconnect(workspace);
                     if (!preferences.CommandHints && workspace.CommandHints != null) workspace.CommandHints.Hide();
                     if (appearanceChanged && workspace.Serial != null) workspace.Serial.SetAppearance(appearance);
                     if (appearanceChanged && workspace.Toolbar != null) workspace.Toolbar.SetAppearance(appearance);
-                    if (workspace.SupportsRemoteUndo) workspace.View.RemoteInputUndo = preferences.RemoteInputUndo;
                     var bar = workspace.Serial == null ? workspace.ToolbarBar : workspace.Serial.Toolbar;
                     if (bar != null && before.Toolbar != preferences.Toolbar) bar.SetMode(preferences.Toolbar);
                 }
@@ -357,7 +366,7 @@ namespace SuperTerm
             };
             var startup = Check("登录 Windows 时启动 " + Program.DisplayName, startAtLogin);
             var startMenu = Check("添加到开始菜单", preferences.AddToStartMenu);
-            var undo = Check("将 Ctrl+Z 用于 SSH / Telnet 输入撤销", preferences.RemoteInputUndo);
+            var undo = Check("本地终端启用 Ctrl+Z 输入撤销", preferences.RemoteInputUndo);
             var hints = new ToolTip { AutoPopDelay = 20000, InitialDelay = 400, ReshowDelay = 120 };
             hints.SetToolTip(undo, "适用于支持 Ctrl+_ 的远端行编辑器，例如 Bash / Readline。关闭时 Ctrl+Z 使用终端原有行为。");
             hints.SetToolTip(startMenu, "开启后可在 Windows 搜索中找到 SuperTerm。取消勾选并应用即可移除快捷方式。");
@@ -374,7 +383,7 @@ namespace SuperTerm
             hintControls.Controls.Add(commandHints);
             hintControls.Controls.Add(hintInfo);
             string supportedCommands = "快速命令栏 · Windows\r\n" + QuickCommandHint.WindowsCommands +
-                "\r\n\r\nSSH 终端 · Linux（Ctrl+Shift+H）\r\n" + SshCommandHints.LinuxCommands;
+                "\r\n\r\nSSH 终端 · Linux\r\n" + SshCommandHints.LinuxCommands;
             var commandList = new TextBox { Text = supportedCommands, AccessibleName = "支持提示的命令清单",
                 Multiline = true, ReadOnly = true, WordWrap = true, ScrollBars = ScrollBars.Vertical,
                 Dock = DockStyle.Fill, BorderStyle = BorderStyle.None, BackColor = Ui.Field, ForeColor = Ui.Ink };
@@ -620,6 +629,7 @@ namespace SuperTerm
                 Preferences = new AppPreferences { CollapseSessions = sessions.Checked,
                     Toolbar = (ToolbarVisibility)toolbar.SelectedIndex, RemoteInputUndo = undo.Checked, CommandHints = commandHints.Checked,
                     AddToStartMenu = startMenu.Checked, HideCommandShortcutBar = hideShortcuts.Checked,
+                    CommandShortcutsPerRow = AppPreferences.Load().CommandShortcutsPerRow,
                     HideOpenConsoleButton = hideOpenConsole.Checked,
                     HideMfaButton = hideMfa.Checked,
                     LocalTerminalDirectory = directory,

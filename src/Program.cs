@@ -22,7 +22,7 @@ namespace SuperTerm
     internal static class Program
     {
         public const string DisplayName = "SuperTerm";
-        public const string Version = "1.4.15";
+        public const string Version = "1.4.33";
         public static readonly bool IsAdministrator = HasAdministratorToken();
 
         private static bool HasAdministratorToken()
@@ -163,16 +163,18 @@ namespace SuperTerm
         {
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, BackColor = Ui.Shell };
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 49));
+            const int quickCommandRowHeight = 42;
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, quickCommandRowHeight));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 33));
             layout.Controls.Add(Caption(Text, true, ShowPreferences), 0, 0);
             var command = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1,
-                Margin = Padding.Empty, Padding = new Padding(10, 5, 10, 5), BackColor = Ui.Shell };
+                Margin = Padding.Empty, Padding = new Padding(10, 3, 10, 3), BackColor = Ui.Shell };
             command.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             command.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             command.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            command.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 105));
+            var executeColumn = new ColumnStyle(SizeType.Absolute, 105);
+            command.ColumnStyles.Add(executeColumn);
             const float consoleWidth = 120, administratorWidth = 135;
             var consoleColumn = new ColumnStyle(SizeType.Absolute, consoleWidth);
             var administratorColumn = new ColumnStyle(SizeType.Absolute, administratorWidth);
@@ -189,7 +191,7 @@ namespace SuperTerm
                 if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Dispatch(); }
             };
             command.Controls.Add(label, 0, 0);
-            var commandField = new ThemeFrame { Dock = DockStyle.Fill, Padding = new Padding(9, 7, 9, 7),
+            var commandField = new ThemeFrame { Dock = DockStyle.Fill, Padding = new Padding(9, 4, 9, 4),
                 Margin = new Padding(3, 2, 4, 2), Outline = ColorTranslator.FromHtml("#859AB4"), HighlightFocus = true };
             quick.ForeColor = Ui.Ink;
             quick.Font = new Font(Font.FontFamily, 10.5F);
@@ -218,19 +220,37 @@ namespace SuperTerm
             commandField.SizeChanged += delegate { updateQuickHintVisibility(); };
             updateQuickHintVisibility();
             command.Controls.Add(commandField, 1, 0);
-            command.Controls.Add(Button("执行", ButtonKind.Primary, Dispatch), 2, 0);
+            var execute = Button("执行", ButtonKind.Primary, Dispatch);
+            command.Controls.Add(execute, 2, 0);
             var console = Button("打开 Console", ButtonKind.Secondary, delegate { OpenSerial(null); });
             command.Controls.Add(console, 3, 0);
             var administrator = Button("管理员终端", ButtonKind.Secondary, OpenAdministratorTerminal, Glyph.Shield);
             hints.SetToolTip(administrator, Program.IsAdministrator ? "新建管理员本地终端" : "通过 Windows UAC 打开管理员本地终端");
             command.Controls.Add(administrator, 4, 0);
-            setOpenConsoleHidden = hidden =>
+            bool consoleHidden = preferences.HideOpenConsoleButton;
+            Action fitCommand = delegate
             {
                 command.SuspendLayout();
-                console.Visible = !hidden;
-                consoleColumn.Width = hidden ? 0 : administratorColumn.Width * consoleWidth / administratorWidth;
-                command.ResumeLayout(true);
+                try
+                {
+                    if (!command.IsHandleCreated) { consoleColumn.Width = consoleHidden ? 0 : consoleWidth; return; }
+                    using (var graphics = command.CreateGraphics())
+                    {
+                        float scale = graphics.DpiX / 96F;
+                        executeColumn.Width = Math.Max((int)(105 * scale), execute.ContentSize(graphics).Width + execute.Margin.Horizontal);
+                        administratorColumn.Width = Math.Max((int)(administratorWidth * scale), administrator.ContentSize(graphics).Width + administrator.Margin.Horizontal);
+                        consoleColumn.Width = consoleHidden ? 0 : Math.Max((int)(consoleWidth * scale), console.ContentSize(graphics).Width + console.Margin.Horizontal);
+                        int inputHeight = quick.PreferredHeight + commandField.Padding.Vertical + commandField.Margin.Vertical;
+                        int buttonHeight = execute.ContentSize(graphics).Height + execute.Margin.Vertical;
+                        layout.RowStyles[1].Height = Math.Max((int)Math.Round(quickCommandRowHeight * scale),
+                            Math.Max(inputHeight, buttonHeight) + command.Padding.Vertical);
+                    }
+                }
+                finally { command.ResumeLayout(true); }
             };
+            setOpenConsoleHidden = hidden => { consoleHidden = hidden; console.Visible = !hidden; fitCommand(); };
+            command.HandleCreated += delegate { fitCommand(); };
+            command.FontChanged += delegate { fitCommand(); };
             setOpenConsoleHidden(preferences.HideOpenConsoleButton);
             layout.Controls.Add(command, 0, 1);
             var split = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1, SplitterWidth = 5, Margin = Padding.Empty };
@@ -294,7 +314,7 @@ namespace SuperTerm
             cancelArrangement.Click += delegate { CancelTabArrangement(); };
             hints.SetToolTip(cancelArrangement, "合并标签组，保留已打开的会话");
             hints.SetToolTip(newWindow, "新窗口 (Ctrl+Shift+N)");
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty };
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = true, Margin = Padding.Empty };
             toggleSessions.Size = new Size(26, 30);
             toggleSessions.Margin = new Padding(0, 3, 6, 3);
             actions.Controls.Add(toggleSessions);
@@ -308,7 +328,7 @@ namespace SuperTerm
             }
             ApplyRecentConnectionCount(preferences.RecentConnectionCount);
             var actionBar = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
-            var rightActions = new Panel { Dock = DockStyle.Right, Width = newWindow.Width + mfa.Width + 4 };
+            var rightActions = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, Width = newWindow.Width + mfa.Width + 4 };
             mfa.Location = new Point(0, 3);
             newWindow.Location = new Point(mfa.Width + 4, 3);
             newWindow.Anchor = AnchorStyles.Top | AnchorStyles.Right;
@@ -322,8 +342,46 @@ namespace SuperTerm
                     foreach (var popup in OwnedForms.OfType<MfaWindow>().ToArray()) popup.Close();
             };
             setMfaHidden(preferences.HideMfaButton);
-            actionBar.Controls.Add(actions);
-            actionBar.Controls.Add(rightActions);
+            var actionLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+            actionLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            var sideActionsWidth = new ColumnStyle(SizeType.Absolute, rightActions.Width);
+            actionLayout.ColumnStyles.Add(sideActionsWidth);
+            actionLayout.Controls.Add(actions, 0, 0);
+            actionLayout.Controls.Add(rightActions, 1, 0);
+            actionBar.Controls.Add(actionLayout);
+            bool fittingActions = false;
+            bool mfaHidden = preferences.HideMfaButton;
+            Action fitActions = delegate
+            {
+                if (fittingActions || !actionBar.IsHandleCreated || actionBar.Width < 1) return;
+                fittingActions = true;
+                try
+                {
+                    using (var graphics = actionBar.CreateGraphics())
+                    {
+                        float scale = graphics.DpiX / 96F;
+                        int gap = Math.Max(4, (int)Math.Round(4 * scale));
+                        foreach (var button in new[] { toggleSessions, recent, saveHere, files, cancelArrangement, mfa, newWindow })
+                        {
+                            var size = button.ContentSize(graphics);
+                            button.Size = new Size(size.Width + gap, Math.Max((int)Math.Round(30 * scale), size.Height));
+                        }
+                        int rightWidth = newWindow.Width + (mfaHidden ? 0 : mfa.Width + gap);
+                        sideActionsWidth.Width = rightWidth;
+                        mfa.Location = new Point(0, gap);
+                        newWindow.Location = new Point(mfaHidden ? 0 : mfa.Width + gap, gap);
+                        int preferred = actions.GetPreferredSize(new Size(Math.Max(1, actionBar.Width - rightWidth), 0)).Height;
+                        area.RowStyles[0].Height = Math.Max(preferred, newWindow.Height + 2 * gap);
+                    }
+                }
+                finally { fittingActions = false; }
+            };
+            var updateMfa = setMfaHidden;
+            setMfaHidden = hidden => { mfaHidden = hidden; updateMfa(hidden); fitActions(); };
+            actionBar.HandleCreated += delegate { fitActions(); };
+            actionBar.SizeChanged += delegate { fitActions(); };
+            actionBar.FontChanged += delegate { fitActions(); };
+            foreach (var button in new[] { recent, saveHere, files, cancelArrangement }) button.VisibleChanged += delegate { fitActions(); };
             area.Controls.Add(actionBar, 0, 0);
             area.Controls.Add(tabs, 0, 1);
             shortcutRow = new RowStyle(SizeType.Absolute, 0);
@@ -568,15 +626,27 @@ namespace SuperTerm
             System.Threading.CancellationToken cancellationToken)
         {
             if (cancellationToken.IsCancellationRequested || IsDisposed || !IsHandleCreated) return false;
+            if (challenge.Prompts.Count == 0) return true;
+            var result = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             try
             {
-                return (bool)Invoke(new Func<bool>(delegate
+                Invoke(new Action(delegate
                 {
-                    if (closing || cancellationToken.IsCancellationRequested) return false;
-                    if (challenge.Prompts.Count == 0) return true;
-                    using (var dialog = new SshChallengeDialog(SshEndpoint(profile), challenge, cancellationToken))
-                        return dialog.ShowDialog(this) == DialogResult.OK;
+                    if (closing || cancellationToken.IsCancellationRequested) { result.TrySetResult(false); return; }
+                    var dialog = new SshChallengeDialog(SshEndpoint(profile), challenge, cancellationToken);
+                    var area = Screen.FromControl(this).WorkingArea;
+                    var ownerBounds = Bounds;
+                    dialog.StartPosition = FormStartPosition.Manual;
+                    dialog.Location = new Point(Math.Max(area.Left, Math.Min(area.Right - dialog.Width,
+                        ownerBounds.Left + (ownerBounds.Width - dialog.Width) / 2)),
+                        Math.Max(area.Top, Math.Min(area.Bottom - dialog.Height, ownerBounds.Top + (ownerBounds.Height - dialog.Height) / 2)));
+                    dialog.FormClosed += delegate { result.TrySetResult(dialog.DialogResult == DialogResult.OK); };
+                    dialog.Disposed += delegate { result.TrySetResult(false); };
+                    try { dialog.Show(this); }
+                    catch { dialog.Dispose(); throw; }
                 }));
+                using (cancellationToken.Register(() => result.TrySetResult(false)))
+                    return result.Task.GetAwaiter().GetResult();
             }
             catch (InvalidOperationException)
             {
@@ -698,16 +768,31 @@ namespace SuperTerm
             var workspace = new Workspace { Process = process, View = view, Profile = profile, Access = access };
             var preferences = AppPreferences.Load();
             view.SetHistoryLimit(preferences.ScrollbackLines);
-            view.RemoteInputUndo = workspace.SupportsRemoteUndo && preferences.RemoteInputUndo;
+            view.LocalInputUndo = preferences.RemoteInputUndo;
+            view.RemoteKeyPriority = !workspace.Local;
             UpdateCommandHints(workspace);
             view.SetConnection(true, process is TelnetTerminal ? "\r\n" : "\r", true, false);
-            view.CancelReconnect = () => CancelReconnect(workspace);
+            view.CancelReconnect = () =>
+            {
+                var ssh = workspace.Process as SshTerminal;
+                return (ssh != null && ssh.CancelZmodem()) || CancelReconnect(workspace);
+            };
             view.GetPreviousConnectionCommand = () => workspace.Fallback != null && workspace.Fallback.Ready && !workspace.Reconnecting
                 ? workspace.LastConnectionCommand ?? workspace.Profile.ConnectionCommand() : null;
-            view.Input += delegate(string value) { workspace.InputProcess.Send(value); };
-            view.Response += delegate(string value) { if (workspace.Fallback == null &&
-                (workspace.Process is SshTerminal || (workspace.Local && ((LocalTerminal)workspace.Process).Shell == LocalShell.Wsl)))
-                workspace.Process.Send(value); };
+            view.Input += delegate(string value)
+            {
+                var ssh = workspace.InputProcess as SshTerminal;
+                if (ssh == null || ssh.Zmodem == null) workspace.InputProcess.Send(value);
+            };
+            view.ShellCommandSubmitted += command => TrackJumpCommand(workspace, command);
+            view.Response += delegate(string value)
+            {
+                if (workspace.Fallback != null) return;
+                var ssh = workspace.Process as SshTerminal;
+                if ((ssh != null && ssh.Zmodem == null) ||
+                    (workspace.Local && ((LocalTerminal)workspace.Process).Shell == LocalShell.Wsl))
+                    workspace.Process.Send(value);
+            };
             view.GridChanged += delegate(Size size) { workspace.InputProcess.Resize(size); };
             BindLocalFileDrop(workspace);
             var panel = new Panel { Dock = DockStyle.Fill, BackColor = Ui.Shell };
@@ -718,7 +803,7 @@ namespace SuperTerm
             panel.Controls.Add(workspace.ToolbarBar);
             if (profile != null)
             {
-                var commandHints = new ToolStripMenuItem("Linux 命令提示") { ShortcutKeyDisplayString = "Ctrl+Shift+H" };
+                var commandHints = new ToolStripMenuItem("Linux 命令提示");
                 commandHints.Click += delegate { ToggleSshCommandHints(workspace); };
                 view.ContextMenuStrip.Items.Add(commandHints);
                 view.ContextMenuStrip.Opening += delegate
@@ -805,6 +890,7 @@ namespace SuperTerm
             workspace.Pane.Enter += delegate { ActivateWorkspace(workspace); };
             if (workspace.View != null)
             {
+                workspace.View.ShortcutStatus += message => { if (Active == workspace) status.Text = message; };
                 AddTerminalArrangementMenu(workspace);
                 tabs.BindTerminalDropTarget(workspace.View, workspace.Page);
             }
@@ -879,6 +965,7 @@ namespace SuperTerm
                 {
                     workspace.Toolbar.SetInterruptEnabled(workspace.CanInterrupt);
                     var ssh = workspace.Process as SshTerminal;
+                    if (ssh != null && !workspace.Closing) ShowZmodemRequest(workspace, ssh);
                     if (!workspace.Ended && workspace.Process.WasReady)
                     {
                         workspace.EverConnected = true;
@@ -911,7 +998,11 @@ namespace SuperTerm
                     if (!workspace.Ended)
                     {
                         var output = workspace.Process.TakeOutput();
-                        if (output.Length != 0) workspace.View.Feed(output);
+                        if (output.Length != 0)
+                        {
+                            if (workspace.JumpTarget != null) CheckJumpOutput(workspace, output);
+                            workspace.View.Feed(output);
+                        }
                     }
                     if (workspace.WaitingForAutoReconnect)
                     {
@@ -932,7 +1023,8 @@ namespace SuperTerm
                         var connectingSsh = workspace.Process as SshTerminal;
                         if (confirmingHost || (connectingSsh != null && connectingSsh.AwaitingAuthentication))
                             workspace.ConnectionStarted = Environment.TickCount;
-                        else if (unchecked(Environment.TickCount - workspace.ConnectionStarted) >= 15000)
+                        else if (unchecked(Environment.TickCount - workspace.ConnectionStarted) >= 15000 &&
+                            (connectingSsh == null || connectingSsh.ConnectionElapsed >= 15000))
                         {
                             workspace.Process.Stop();
                             FinishInteractiveProcess(workspace, "服务器在 15 秒内未完成连接。请检查地址、端口和网络。");
@@ -964,6 +1056,7 @@ namespace SuperTerm
                         if (wasActive && Active != null && Active.Page == workspace.Page) FocusWorkspace(Active);
                     }
                     if (workspace.Access != null) workspace.Access.Dispose();
+                    if (workspace.SecondFileAccess != null) workspace.SecondFileAccess.Dispose();
                     if (workspace.PendingAccess != null) workspace.PendingAccess.Dispose();
                 }
                 else if (workspace.Page.ActivePane == workspace.Pane) tabs.SetState(workspace.Page, workspace.TabState);
@@ -1009,6 +1102,8 @@ namespace SuperTerm
         private void FinishInteractiveProcess(Workspace workspace, string error, bool allowRetry = true)
         {
             workspace.Ended = true;
+            workspace.JumpTarget = null;
+            workspace.JumpOutputTail = null;
             workspace.ManualReconnectAttempt = false;
             workspace.ConnectionError = error;
             workspace.View.SetConnection(false, "\r", false, false);
@@ -1078,7 +1173,7 @@ namespace SuperTerm
 
         private void BeginLocalPrompt(Workspace workspace)
         {
-            workspace.View.RemoteInputUndo = false;
+            workspace.View.RemoteKeyPriority = false;
             workspace.View.TrackPromptInput = true;
             workspace.View.CommandHintMode = commandHintsEnabled ? TerminalCommandHintMode.SuperTerm : TerminalCommandHintMode.Off;
             StartFallbackIfNeeded(workspace);
@@ -1110,10 +1205,12 @@ namespace SuperTerm
             cancelConnection.Visible = busy && !active.Closing && !active.Local && active.Serial == null;
             connection.ForeColor = busy ? Ui.Accent : Ui.Muted;
             string detail = ConnectionDetails(active);
+            bool hasTerminal = active != null && active.View != null;
+            if (hasTerminal) detail += "  ·  " + active.View.RetainedLineCount.ToString("N0") + " 行";
             if (connection.Text != detail)
             {
                 connection.Text = detail;
-                hints.SetToolTip(connection, detail);
+                hints.SetToolTip(connection, hasTerminal ? detail + "\r\n当前终端屏幕及回滚缓冲区保留的行数。" : detail);
             }
         }
 
@@ -1184,7 +1281,10 @@ namespace SuperTerm
             public LocalTerminal Fallback;
             public SessionProfile Profile;
             public SshAccess Access;
+            public SshAccess SecondFileAccess;
             public SessionProfile PendingProfile;
+            public SessionProfile JumpTarget;
+            public string JumpOutputTail;
             public SshAccess PendingAccess;
             public Action ConnectionVerified;
             public FileTransferPane FilePane;
@@ -1202,7 +1302,6 @@ namespace SuperTerm
             public bool Local { get { return Process is LocalTerminal; } }
             public bool WorkingLocal { get { return Local || Fallback != null; } }
             public InteractiveSession InputProcess { get { return Fallback ?? Process; } }
-            public bool SupportsRemoteUndo { get { return Fallback == null && (Process is SshTerminal || Process is TelnetTerminal); } }
             public bool CanShowCommandHints { get { return Process is SshTerminal && Process.Ready && !Closing && !Ended && !Reconnecting && PendingProfile == null; } }
             public bool CanInterrupt { get { return WorkingLocal && InputProcess.Ready && !Closing; } }
             public bool Idle { get { return FilePane != null ? !FilePane.IsBusy : Serial != null ? Serial.IsIdle :

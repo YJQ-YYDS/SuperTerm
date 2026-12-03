@@ -28,7 +28,10 @@ namespace SuperTerm
                     "复制 " + workspace.Profile.ProtocolName + " 会话",
                     delegate { DuplicateWorkspace(workspace); }, !workspace.Closing);
                 if (workspace.Access != null)
+                {
                     MenuItem(menu, "文件传输", delegate { OpenFiles(workspace); }, CanOpenFiles(workspace));
+                    MenuItem(menu, "跳转后文件传输…", delegate { OpenJumpFiles(workspace); }, CanOpenFiles(workspace));
+                }
                 MenuItem(menu, "会话另存为…", delegate { SaveWorkspaceAs(workspace); }, CanSaveWorkspace(workspace));
                 menu.Items.Add(new ToolStripSeparator());
             }
@@ -82,6 +85,8 @@ namespace SuperTerm
 
         private void RestartProcess(Workspace workspace)
         {
+            workspace.JumpTarget = null;
+            workspace.JumpOutputTail = null;
             workspace.WaitingForAutoReconnect = false;
             workspace.Reconnecting = workspace.Ended = workspace.AuthenticationSaved = false;
             workspace.Fallback = null;
@@ -89,7 +94,7 @@ namespace SuperTerm
             workspace.Process = profile.Protocol == NetworkProtocol.Telnet ? (InteractiveSession)new TelnetTerminal(profile)
                 : new SshTerminal(workspace.PendingAccess ?? workspace.Access);
             workspace.View.PrepareReconnect();
-            workspace.View.RemoteInputUndo = AppPreferences.Load().RemoteInputUndo;
+            workspace.View.RemoteKeyPriority = true;
             workspace.View.TrackPromptInput = true;
             UpdateCommandHints(workspace);
             workspace.View.SetConnection(true, workspace.Process is TelnetTerminal ? "\r\n" : "\r", true, false);
@@ -273,9 +278,14 @@ namespace SuperTerm
                 }
                 else if (workspace.Access != null)
                 {
-                    if (!workspace.Process.Ready) { OpenProfile(workspace.Profile); return; }
+                    var ssh = workspace.Process as SshTerminal;
+                    if (ssh == null || !ssh.Ready || workspace.Reconnecting || workspace.PendingProfile != null)
+                    {
+                        OpenProfile(workspace.Profile);
+                        return;
+                    }
                     var access = workspace.Access.Retain();
-                    try { OpenProcess(workspace.Profile.Name, new SshTerminal(access), access, workspace.Profile.Copy()); }
+                    try { OpenProcess(workspace.Profile.Name, ssh.Duplicate(), access, workspace.Profile.Copy()); }
                     catch { access.Dispose(); throw; }
                 }
                 else if (workspace.Process is TelnetTerminal)
@@ -301,6 +311,17 @@ namespace SuperTerm
         private void OpenFiles(Workspace workspace)
         {
             if (!CanOpenFiles(workspace)) return;
+            if (workspace.JumpTarget != null)
+            {
+                OpenJumpFiles(workspace);
+                return;
+            }
+            OpenOriginalFiles(workspace);
+        }
+
+        private void OpenOriginalFiles(Workspace workspace)
+        {
+            if (!CanOpenFiles(workspace)) return;
             if (workspace.Transfer != null)
             {
                 tabs.SelectedTab = workspace.Transfer.Page;
@@ -308,7 +329,10 @@ namespace SuperTerm
             }
             try
             {
-                var pane = new FileTransferPane(workspace.Access, SshEndpoint(workspace.Profile));
+                var access = workspace.Access;
+                var endpoint = new RemoteFiles(access, true).ReuseSftp(() =>
+                    ReferenceEquals(workspace.Access, access) && workspace.PendingProfile == null ? workspace.Process as SshTerminal : null);
+                var pane = new FileTransferPane(endpoint, SshEndpoint(workspace.Profile), null);
                 var transfer = new Workspace { FilePane = pane, Access = workspace.Access.Retain(), TransferOwner = workspace };
                 workspace.Transfer = transfer;
                 AddTab(transfer, workspace.Pane.Text + " · 文件", pane);

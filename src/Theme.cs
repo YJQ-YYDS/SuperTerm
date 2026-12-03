@@ -255,6 +255,19 @@ namespace SuperTerm
             Cursor = Cursors.Hand;
         }
 
+        internal Size ContentSize(Graphics graphics)
+        {
+            float scale = graphics.DpiX / 96F;
+            int textWidth = Text.Length == 0 ? 0 : TextRenderer.MeasureText(graphics, Text, Font,
+                Size.Empty, TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix).Width;
+            int textHeight = Text.Length == 0 ? 0 : (int)Math.Ceiling(Font.GetHeight(graphics));
+            int icon = glyph == Glyph.None ? 0 : (int)Math.Round(16 * scale);
+            int gap = icon != 0 && Text.Length != 0 ? (int)Math.Round(6 * scale) : 0;
+            int inset = TextAlign == ContentAlignment.MiddleLeft ? 24 : 12;
+            return new Size(textWidth + icon + gap + (int)Math.Ceiling(inset * scale),
+                Math.Max(textHeight, icon) + (int)Math.Ceiling(8 * scale));
+        }
+
         protected override void OnPaint(PaintEventArgs e)
         {
             float scale = e.Graphics.DpiX / 96F;
@@ -292,17 +305,20 @@ namespace SuperTerm
             int iconSize = (int)Math.Round(16 * scale);
             int gap = hasIcon && Text.Length != 0 ? (int)Math.Round(6 * scale) : 0;
             TextFormatFlags buttonText = Ui.TextFlags & ~TextFormatFlags.EndEllipsis;
+            int textWidth = Text.Length == 0 ? 0 :
+                TextRenderer.MeasureText(e.Graphics, Text, Font, new Size(32768, 32768), buttonText).Width;
             if (TextAlign == ContentAlignment.MiddleLeft)
             {
-                int inset = (int)Math.Round(12 * scale);
+                int inset = Math.Max(3, Math.Min((int)Math.Round(12 * scale), (Width - textWidth - (hasIcon ? iconSize + gap : 0)) / 2));
                 int available = Math.Max(1, Width - inset * 2 - (hasIcon ? iconSize + gap : 0));
                 TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(inset, 0, available, Height), face, Ui.TextFlags);
                 if (hasIcon)
                     Ui.DrawGlyph(e.Graphics, glyph, face, new RectangleF(Width - inset - iconSize, (Height - iconSize) / 2F, iconSize, iconSize));
                 return;
             }
-            int textWidth = Text.Length == 0 ? 0 :
-                TextRenderer.MeasureText(e.Graphics, Text, Font, new Size(32768, 32768), buttonText).Width;
+            if (hasIcon && Text.Length != 0 && Width < textWidth + iconSize + gap + 6)
+                hasIcon = false;
+            if (!hasIcon) gap = 0;
             int left = Math.Max(3, (Width - textWidth - gap - (hasIcon ? iconSize : 0)) / 2);
             if (hasIcon)
             {
@@ -310,7 +326,7 @@ namespace SuperTerm
                 left += iconSize + gap;
             }
             if (Text.Length != 0)
-                TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(left, 0, Math.Max(1, Width - left - 2), Height), face, buttonText);
+                TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(left, 0, Math.Max(1, Width - left - 2), Height), face, Ui.TextFlags);
         }
 
         protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }

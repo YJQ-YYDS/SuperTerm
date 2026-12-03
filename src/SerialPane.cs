@@ -18,7 +18,7 @@ namespace SuperTerm
         private readonly ThemeButton zoomLabel = Ui.Button("13 pt", ButtonKind.Quiet);
         private readonly ThemeButton ipButton = Ui.Button("IP", ButtonKind.Quiet);
         private readonly ThemeButton wordsButton = Ui.Button("关键词", ButtonKind.Quiet);
-        private readonly TerminalView terminal = new TerminalView();
+        private readonly TerminalView terminal = new TerminalView { RemoteKeyPriority = true };
         private readonly Timer tick = new Timer { Interval = 15 };
         private readonly PortMonitor monitor = PortMonitor.Shared;
         private readonly ToolTip hints = new ToolTip();
@@ -337,7 +337,7 @@ namespace SuperTerm
             status.AutoEllipsis = true;
             status.Dock = DockStyle.Fill;
             status.Margin = Padding.Empty;
-            var keys = Ui.Label("Ctrl+滚轮  缩放    Ctrl+C / V  复制 / 粘贴    Ctrl+L  清屏", Ui.Muted);
+            var keys = Ui.Label("Ctrl+滚轮  缩放    右键  复制 / 粘贴 / 清屏", Ui.Muted);
             keys.Anchor = AnchorStyles.Right;
             keys.Margin = Padding.Empty;
             bar.Resize += delegate { keys.Visible = bar.Width >= keys.PreferredWidth + 160; };

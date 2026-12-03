@@ -200,6 +200,9 @@ namespace SuperTerm
         private readonly Func<SessionProfile, AuthenticationPromptEventArgs, CancellationToken, bool> prompt;
         private readonly Func<SessionProfile, int, CancellationToken, string> retryPassword;
         private readonly PrivateKeyFile key;
+        private readonly Func<SshTerminal> jumpGateway;
+        private SshForwardRoute route;
+        private SshTerminal routeTerminal;
         private volatile string secret;
         private readonly object gate = new object();
         private string accepted;
@@ -215,11 +218,17 @@ namespace SuperTerm
         public SshAccess(SessionProfile profile, string secret, Func<string, string, bool> confirm,
             Func<SessionProfile, AuthenticationPromptEventArgs, CancellationToken, bool> prompt,
             Func<SessionProfile, int, CancellationToken, string> retryPassword)
+            : this(profile, secret, confirm, prompt, retryPassword, null) { }
+
+        public SshAccess(SessionProfile profile, string secret, Func<string, string, bool> confirm,
+            Func<SessionProfile, AuthenticationPromptEventArgs, CancellationToken, bool> prompt,
+            Func<SessionProfile, int, CancellationToken, string> retryPassword, Func<SshTerminal> jumpGateway)
         {
             this.profile = profile.Copy();
             this.confirm = confirm;
             this.prompt = prompt;
             this.retryPassword = retryPassword;
+            this.jumpGateway = jumpGateway;
             if (String.IsNullOrEmpty(profile.KeyPath))
                 this.secret = secret;
             else
@@ -236,7 +245,9 @@ namespace SuperTerm
                 AuthenticationMethod method = (AuthenticationMethod)password ?? new PrivateKeyAuthenticationMethod(profile.User, key);
                 var interactive = new InteractiveAuthentication(this, password, candidate, cancellationToken);
                 AuthenticationMethod[] methods = profile.KeyboardInteractive ? new AuthenticationMethod[] { interactive } : new[] { method, interactive };
-                var info = new ConnectionInfo(profile.Host, profile.Port, profile.User, methods) { Timeout = TimeSpan.FromSeconds(12) };
+                cancellationToken.ThrowIfCancellationRequested();
+                var info = new ConnectionInfo(jumpGateway == null ? profile.Host : "127.0.0.1",
+                    jumpGateway == null ? profile.Port : ForwardPort(), profile.User, methods) { Timeout = TimeSpan.FromSeconds(12) };
                 try
                 {
                     var client = Connect(create(info), cancellationToken);
@@ -253,6 +264,22 @@ namespace SuperTerm
                     if (candidate == null || cancellationToken.IsCancellationRequested)
                         throw new SshAuthenticationException("已取消 SSH 密码认证。");
                 }
+            }
+        }
+
+        private int ForwardPort()
+        {
+            lock (gate)
+            {
+                var terminal = jumpGateway();
+                if (terminal == null || !terminal.Ready)
+                    throw new SshConnectionException("跳板 SSH 连接不可用，请先恢复首台服务器的连接。");
+                if (terminal == routeTerminal && route != null && route.IsRunning) return route.Port;
+                if (route != null) route.Dispose();
+                route = null;
+                route = terminal.Forward(profile.Host, profile.Port);
+                routeTerminal = terminal;
+                return route.Port;
             }
         }
 
@@ -321,23 +348,95 @@ namespace SuperTerm
 
         public void Dispose()
         {
-            if (Interlocked.Decrement(ref references) == 0 && key != null)
-                key.Dispose();
+            if (Interlocked.Decrement(ref references) != 0) return;
+            try { if (key != null) key.Dispose(); }
+            finally { if (route != null) route.Dispose(); }
         }
     }
 
     internal sealed class SshTerminal : InteractiveSession
     {
+        private sealed class Transport
+        {
+            private readonly object gate = new object();
+            private int references = 1;
+            public readonly SshClient Client;
+            public volatile bool Interrupted;
+
+            public Transport(SshClient client)
+            {
+                Client = client;
+                Client.ErrorOccurred += delegate { Interrupted = true; };
+                Client.KeepAliveInterval = TimeSpan.FromSeconds(8);
+            }
+
+            public bool TryRetain()
+            {
+                lock (gate)
+                {
+                    // SSH.NET waits for a free channel when its local session limit is reached.
+                    if (references == 0 || references >= Client.ConnectionInfo.MaxSessions || !Client.IsConnected)
+                        return false;
+                    references++;
+                    return true;
+                }
+            }
+
+            public void Release()
+            {
+                lock (gate)
+                    if (--references != 0) return;
+                Client.Dispose();
+            }
+        }
+
         private readonly SshAccess access;
+        private Transport preferredTransport;
         private readonly CancellationTokenSource cancellation = new CancellationTokenSource();
         private readonly object cancellationGate = new object();
-        private int connectionStarted;
+        private volatile Transport currentTransport;
+        private volatile ZmodemRequest zmodem;
+        private volatile int connectionStarted;
         private volatile bool closed;
         public volatile bool Authenticated;
         public bool AuthenticationRejected { get; private set; }
         public bool AwaitingAuthentication { get { return access.AwaitingAuthentication; } }
+        public ZmodemRequest Zmodem { get { return zmodem; } }
+        public int ConnectionElapsed { get { return unchecked(Environment.TickCount - connectionStarted); } }
 
-        public SshTerminal(SshAccess access) { this.access = access; }
+        public SshTerminal(SshAccess access) : this(access, null) { }
+
+        private SshTerminal(SshAccess access, Transport preferredTransport)
+        {
+            this.access = access;
+            this.preferredTransport = preferredTransport;
+        }
+
+        public SshTerminal Duplicate() { return new SshTerminal(access, currentTransport); }
+
+        public SftpClient OpenSftpChannel()
+        {
+            var transport = currentTransport;
+            if (!Ready || Stopping || transport == null || !transport.TryRetain())
+                throw new IOException("原 SSH 连接不可用，无法打开 SFTP 通道。");
+            return new SharedSftpClient(transport.Client, transport.Release);
+        }
+
+        public SshForwardRoute Forward(string host, int port)
+        {
+            var transport = currentTransport;
+            if (!Ready || Stopping || transport == null || !transport.TryRetain())
+                throw new IOException("跳板 SSH 连接已不可用。");
+            return new SshForwardRoute(transport.Client, host, port, transport.Release);
+        }
+
+        public bool CancelZmodem()
+        {
+            var transfer = zmodem;
+            if (transfer == null) return false;
+            transfer.Cancelled = true;
+            return true;
+        }
 
         protected override void OnStarting()
         {
@@ -377,7 +476,7 @@ namespace SuperTerm
             if (socket != null && socket.SocketErrorCode == SocketError.ConnectionRefused)
                 return "服务器拒绝连接。请检查端口和 SSH 服务。";
             if (!WasReady && (error is ObjectDisposedException || error.InnerException is ObjectDisposedException))
-                return unchecked(Environment.TickCount - connectionStarted) >= 11000
+                return ConnectionElapsed >= 11000
                     ? "SSH 连接超时，服务器未完成握手。" : "SSH 握手期间连接已关闭。";
             return error.Message;
         }
@@ -394,49 +493,149 @@ namespace SuperTerm
 
         private void RunConnection()
         {
-            using (var client = access.OpenShell(cancellation.Token))
+            var shared = preferredTransport;
+            preferredTransport = null;
+            if (shared != null && !Stopping)
+            {
+                if (RunSharedShell(shared) || Stopping) return;
+                connectionStarted = Environment.TickCount;
+                char[] notice = "[原 SSH 连接无法打开新终端，正在建立独立连接。]\r\n".ToCharArray();
+                Append(notice, notice.Length);
+            }
+            if (Stopping) return;
+            var client = access.OpenShell(cancellation.Token);
+            Transport transport = null;
+            try
             {
                 if (Stopping) return;
-                client.KeepAliveInterval = TimeSpan.FromSeconds(8);
-                int interrupted = 0, orderly = 0;
-                client.ErrorOccurred += delegate { Interlocked.Exchange(ref interrupted, 1); };
-                Size applied = Dimensions;
-                using (var shell = client.CreateShellStream("xterm-256color", (uint)applied.Width, (uint)applied.Height, 0, 0, 65536))
-                {
-                    shell.Closed += delegate
-                    {
-                        if (Volatile.Read(ref interrupted) == 0 && client.IsConnected) Interlocked.Exchange(ref orderly, 1);
-                        closed = true;
-                    };
-                    Authenticated = true;
-                    WasReady = Ready = true;
-                    var bytes = new byte[8192];
-                    var chars = new char[Encoding.UTF8.GetMaxCharCount(bytes.Length)];
-                    Decoder decoder = Encoding.UTF8.GetDecoder();
-                    while (!Stopping && ((!closed && client.IsConnected) || shell.DataAvailable))
-                    {
-                        if (shell.DataAvailable)
-                        {
-                            int count = shell.Read(bytes, 0, bytes.Length);
-                            if (count == 0) break;
-                            Append(chars, decoder.GetChars(bytes, 0, count, chars, 0));
-                        }
-                        if (!closed && client.IsConnected)
-                        {
-                            WritePending(shell);
-                            Size current = Dimensions;
-                            if (applied != current)
-                            {
-                                shell.ChangeWindowSize((uint)current.Width, (uint)current.Height, 0, 0);
-                                applied = current;
-                            }
-                        }
-                        if (!shell.DataAvailable) Thread.Sleep(10);
-                    }
-                    if (!Stopping && Volatile.Read(ref orderly) == 0 &&
-                        (Volatile.Read(ref interrupted) != 0 || !client.IsConnected)) TransportLost = true;
-                }
+                transport = new Transport(client);
+                Size size = Dimensions;
+                RunShell(transport, OpenChannel(client, size), size);
             }
+            finally
+            {
+                if (transport == null) client.Dispose();
+                else transport.Release();
+            }
+        }
+
+        private bool RunSharedShell(Transport transport)
+        {
+            if (!transport.TryRetain()) return false;
+            try
+            {
+                if (Stopping) return false;
+                Size size = Dimensions;
+                ShellStream shell;
+                try { shell = OpenChannel(transport.Client, size); }
+                catch (Exception error)
+                {
+                    if (!(error is SshException || error is IOException || error is SocketException ||
+                        error is InvalidOperationException)) throw;
+                    return false;
+                }
+                RunShell(transport, shell, size);
+                return true;
+            }
+            finally { transport.Release(); }
+        }
+
+        private static ShellStream OpenChannel(SshClient client, Size size)
+        {
+            return client.CreateShellStream("xterm-256color", (uint)size.Width, (uint)size.Height, 0, 0, 65536);
+        }
+
+        private void RunShell(Transport transport, ShellStream shell, Size applied)
+        {
+            using (shell)
+            {
+                if (Stopping) return;
+                var client = transport.Client;
+                int orderly = 0;
+                shell.Closed += delegate
+                {
+                    if (!transport.Interrupted && client.IsConnected) Interlocked.Exchange(ref orderly, 1);
+                    closed = true;
+                };
+                currentTransport = transport;
+                Authenticated = true;
+                WasReady = Ready = true;
+                var chars = new char[Encoding.UTF8.GetMaxCharCount(16384)];
+                Decoder decoder = Encoding.UTF8.GetDecoder();
+                var wire = new ZmodemWire(shell, () => shell.DataAvailable, () => closed || !client.IsConnected, () => Stopping);
+                Action<byte[], int, int> text = (bytes, offset, count) =>
+                    Append(chars, decoder.GetChars(bytes, offset, count, chars, 0));
+                while (!Stopping)
+                {
+                    ZHeader header;
+                    if (wire.ReadTerminal(text, out header))
+                    {
+                        RunZmodem(wire, header);
+                        decoder.Reset();
+                        continue;
+                    }
+                    if ((closed || !client.IsConnected) && !shell.DataAvailable) break;
+                    if (!closed && client.IsConnected)
+                    {
+                        WritePending(shell);
+                        Size current = Dimensions;
+                        if (applied != current)
+                        {
+                            shell.ChangeWindowSize((uint)current.Width, (uint)current.Height, 0, 0);
+                            applied = current;
+                        }
+                    }
+                    if (!shell.DataAvailable) Thread.Sleep(10);
+                }
+                if (!Stopping && Volatile.Read(ref orderly) == 0 &&
+                    (transport.Interrupted || !client.IsConnected)) TransportLost = true;
+            }
+        }
+
+        private void RunZmodem(ZmodemWire wire, ZHeader header)
+        {
+            var request = new ZmodemRequest(header.Frame == ZFrame.Ready);
+            zmodem = request;
+            wire.Cancelled = () => request.Cancelled;
+            try
+            {
+                int started = Environment.TickCount;
+                while (request.Selection == null)
+                {
+                    wire.CheckCancellation();
+                    if (unchecked(Environment.TickCount - started) >= 45000)
+                        throw new IOException("等待选择传输文件超时。");
+                    Thread.Sleep(30);
+                }
+                wire.Begin();
+                var transfer = new ZmodemTransfer(wire, WriteTransferStatus);
+                if (request.Upload) transfer.Upload(request.Selection, header);
+                else transfer.Download(request.Selection[0]);
+            }
+            catch (OperationCanceledException)
+            {
+                wire.Abort();
+                if (!Stopping) WriteTransferStatus("[ZMODEM 传输已取消]");
+            }
+            catch (Exception error)
+            {
+                if (!(error is IOException || error is InvalidDataException || error is UnauthorizedAccessException ||
+                    error is ArgumentException || error is NotSupportedException ||
+                    error is System.Security.SecurityException)) throw;
+                wire.Abort();
+                WriteTransferStatus("[ZMODEM 传输失败] " + error.Message);
+            }
+            finally
+            {
+                wire.Cancelled = null;
+                zmodem = null;
+            }
+        }
+
+        private void WriteTransferStatus(string message)
+        {
+            var text = ("\r\n" + message + "\r\n").ToCharArray();
+            Append(text, text.Length);
         }
     }
 }

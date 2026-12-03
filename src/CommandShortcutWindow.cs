@@ -1,71 +1,162 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
 namespace SuperTerm
 {
     internal sealed class CommandShortcutEditor : ThemeWindow
     {
+        private const int CommandFieldHeight = 205, VariableFieldHeight = 104, OptionHeight = 34;
         public CommandShortcut Shortcut { get; private set; }
 
         public CommandShortcutEditor(CommandShortcut current) : base(false)
         {
             Text = current == null ? "添加快捷命令" : "编辑快捷命令";
-            ClientSize = new Size(625, 310);
+            ClientSize = new Size(790, 600);
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 7,
+            var layout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                ColumnCount = 2, RowCount = 9,
                 Padding = new Padding(16, 0, 16, 12) };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 126));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            foreach (int height in new[] { 48, 47, 47, 34, 34, 41 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            foreach (int height in new[] { 48, 44, OptionHeight, CommandFieldHeight, VariableFieldHeight, OptionHeight, OptionHeight, 42, 43 })
+                layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
             var caption = Caption(Text, false);
             layout.Controls.Add(caption, 0, 0);
             layout.SetColumnSpan(caption, 2);
             var name = new TextBox { Text = current == null ? "" : current.Name, MaxLength = CommandShortcut.NameLimit, AccessibleName = "名称（可留空）" };
-            var command = new TextBox { Text = current == null ? "" : current.Command, MaxLength = CommandShortcut.CommandLimit, AccessibleName = "命令内容" };
+            var command = new ShortcutTemplateBox(current == null ? "" : current.Command);
+            var password = new TextBox { UseSystemPasswordChar = true, MaxLength = CommandShortcut.CommandLimit, AccessibleName = "密码" };
+            var variables = new ShortcutVariableFields(current == null ? null : current.Variables);
             SettingsWindow.AddRow(layout, 1, "名称（可留空）", new DialogField(name));
-            var contentLabel = Ui.Label("命令", Ui.Muted);
-            contentLabel.Anchor = AnchorStyles.Left;
-            layout.Controls.Add(contentLabel, 0, 2);
-            layout.Controls.Add(new DialogField(command), 1, 2);
+            var contentLabel = Ui.Label("命令内容", Ui.Muted);
+            contentLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            contentLabel.Margin = new Padding(3, 10, 3, 0);
+            layout.Controls.Add(contentLabel, 0, 3);
+            var commandField = new DialogField(command, command.CreateLineMargin()) { Dock = DockStyle.Fill };
+            var passwordField = new DialogField(password) { Dock = DockStyle.Fill };
+            var content = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            content.Controls.AddRange(new Control[] { commandField, passwordField });
+            layout.Controls.Add(content, 1, 3);
+            var variableLabel = Ui.Label("变量（选填）", Ui.Muted);
+            variableLabel.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            variableLabel.Margin = contentLabel.Margin;
+            layout.Controls.Add(variableLabel, 0, 4);
+            layout.Controls.Add(variables, 1, 4);
+            var sequence = new ThemeCheck { Text = "多条命令（按换行、; 或 ；分隔）",
+                Checked = current == null || current.IsSequence, Height = 30, Anchor = AnchorStyles.Left | AnchorStyles.Right };
+            var flow = new ThemeCheck { Text = "终端流程", Checked = current != null && current.TerminalFlow,
+                Height = 30, AutoSize = true };
+            var recognize = new ThemeCheck { Text = "识别 $变量", Checked = current == null || current.Variables != null ||
+                (!current.ShellScript && !CommandShortcut.TemplateVariable.IsMatch(current.Command)), Height = 30, AutoSize = true };
+            var modes = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2, RowCount = 1 };
+            modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 68));
+            modes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
+            modes.Controls.Add(sequence, 0, 0);
+            modes.Controls.Add(recognize, 1, 0);
+            layout.Controls.Add(modes, 1, 5);
+            bool autoExecuteBeforeFlow = current != null && current.AutoExecute;
             var autoExecute = new ThemeCheck { Text = "点击后自动执行（免回车）",
-                Checked = current != null && current.AutoExecute, Height = 30, Anchor = AnchorStyles.Left | AnchorStyles.Right };
-            layout.Controls.Add(autoExecute, 1, 3);
+                Checked = flow.Checked || autoExecuteBeforeFlow, Height = 30, Anchor = AnchorStyles.Left | AnchorStyles.Right };
+            var runModes = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, ColumnCount = 2, RowCount = 1 };
+            runModes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 68));
+            runModes.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 32));
+            runModes.Controls.Add(autoExecute, 0, 0);
+            runModes.Controls.Add(flow, 1, 0);
+            layout.Controls.Add(runModes, 1, 6);
             var authentication = new ThemeCheck { Text = "用于密码认证", Checked = current != null && current.ForAuthentication,
                 Height = 30, Anchor = AnchorStyles.Left | AnchorStyles.Right };
-            layout.Controls.Add(authentication, 1, 4);
+            layout.Controls.Add(authentication, 1, 2);
             var hint = Ui.Label("", Ui.Muted);
             hint.Dock = DockStyle.Fill;
             hint.AutoSize = false;
-            layout.Controls.Add(hint, 1, 5);
+            layout.Controls.Add(hint, 1, 7);
+            var viewport = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+            int commandHeight = CommandFieldHeight, variablesHeight = VariableFieldHeight, optionHeight = OptionHeight;
+            Action fit = delegate
+            {
+                var area = Screen.FromControl(Owner ?? this).WorkingArea;
+                Size = new Size(Math.Min(Width, area.Width - 20), Math.Min(layout.Height + Padding.Vertical, area.Height - 20));
+                Location = new Point(Math.Max(area.Left, Math.Min(Left, area.Right - Width)),
+                    Math.Max(area.Top, Math.Min(Top, area.Bottom - Height)));
+            };
+            Action arrange = delegate
+            {
+                bool passwordMode = authentication.Checked;
+                commandField.Visible = !passwordMode;
+                passwordField.Visible = passwordMode;
+                variableLabel.Visible = variables.Visible = !passwordMode;
+                sequence.Enabled = autoExecute.Enabled = !passwordMode && !flow.Checked;
+                recognize.Enabled = flow.Enabled = !passwordMode;
+                layout.RowStyles[3].Height = passwordMode ? layout.RowStyles[1].Height : commandHeight;
+                layout.RowStyles[4].Height = passwordMode ? 0 : variablesHeight;
+                layout.RowStyles[5].Height = layout.RowStyles[6].Height = optionHeight;
+                commandField.PerformLayout();
+                layout.PerformLayout();
+                if (Visible) fit();
+            };
             Action describe = delegate
             {
                 bool passwordMode = authentication.Checked;
-                contentLabel.Text = command.AccessibleName = passwordMode ? "密码" : "命令内容";
-                command.UseSystemPasswordChar = passwordMode;
-                autoExecute.Enabled = !passwordMode;
-                hint.Text = passwordMode ? "识别到密码提示时自动填入并提交。密码仅保存在当前 Windows 账户。" :
-                    autoExecute.Checked ? "点击快捷命令后发送命令并按回车。" : "点击快捷命令后填入终端，按回车执行。";
-                if (passwordMode && current != null && current.ForAuthentication && command.TextLength == 0)
-                    hint.Text = "密码留空可保留原密码。点击快捷项可在终端密码提示处自动提交。";
+                contentLabel.Text = passwordMode ? "密码" : "命令内容\r\n\r\n行号  实际行\r\n↳    自动折行";
+                hint.Text = passwordMode ? "点击后向当前终端发送密码并回车。密码仅保存在当前 Windows 账户。" :
+                    "变量名用 $ 加大写字母，值留空时会在发送前询问。" +
+                    (sequence.Checked ? (autoExecute.Checked ? " 点击后依次执行。" : " 按一次 Enter 开始依次执行。") :
+                        (autoExecute.Checked ? " 点击后执行。" : " 填入后按 Enter 执行。"));
+                if (!passwordMode && flow.Checked)
+                    hint.Text = "点击后自动开始。@if contains 文本 判断上一条回显。\r\n" +
+                        "可用 @elif、@else、@endif 和 @stop。";
+                if (passwordMode && current != null && current.ForAuthentication && password.TextLength == 0)
+                    hint.Text = "密码留空可保留原密码。点击快捷项后会向当前终端发送密码并回车。";
+                if (!passwordMode && current != null && current.ShellScript && command.Text == current.Command)
+                    hint.Text = "此项保留旧版脚本内容。改为普通命令或终端流程后即可运行。";
                 hint.ForeColor = Ui.Muted;
             };
             autoExecute.CheckedChanged += delegate { describe(); };
-            authentication.CheckedChanged += delegate
+            sequence.CheckedChanged += delegate { describe(); };
+            Action refreshVariables = delegate
             {
-                if (!authentication.Checked)
+                command.HighlightVariables(recognize.Checked);
+                variables.UpdateNames(command.Text, recognize.Checked);
+            };
+            recognize.CheckedChanged += delegate { refreshVariables(); };
+            bool sequenceBeforeFlow = sequence.Checked || (flow.Checked && command.Text.IndexOf('\n') >= 0);
+            flow.CheckedChanged += delegate
+            {
+                if (flow.Checked)
                 {
-                    command.Clear();
-                    autoExecute.Checked = false;
+                    sequenceBeforeFlow = sequence.Checked;
+                    autoExecuteBeforeFlow = autoExecute.Checked;
                 }
+                sequence.Checked = !flow.Checked && (sequenceBeforeFlow || command.Text.IndexOf('\n') >= 0);
+                autoExecute.Checked = flow.Checked || autoExecuteBeforeFlow;
+                sequence.Enabled = autoExecute.Enabled = !authentication.Checked && !flow.Checked;
                 describe();
             };
-            command.TextChanged += delegate { describe(); };
+            authentication.CheckedChanged += delegate
+            {
+                if (!authentication.Checked) password.Clear();
+                arrange();
+                describe();
+            };
+            bool hadLineBreak = command.Text.IndexOf('\n') >= 0;
+            command.TextChanged += delegate
+            {
+                bool hasLineBreak = command.Text.IndexOf('\n') >= 0;
+                if (hasLineBreak && !hadLineBreak && !flow.Checked) sequence.Checked = true;
+                hadLineBreak = hasLineBreak;
+                refreshVariables();
+                describe();
+            };
+            password.TextChanged += delegate { if (authentication.Checked) describe(); };
+            arrange();
             describe();
             var buttons = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
             var save = Ui.Button("保存", ButtonKind.Primary);
@@ -74,22 +165,62 @@ namespace SuperTerm
             save.Click += delegate
             {
                 bool passwordMode = authentication.Checked;
+                bool flowMode = !passwordMode && flow.Checked;
+                bool keepLegacy = !passwordMode && current != null && current.ShellScript && command.Text == current.Command;
+                if (keepLegacy && flowMode)
+                {
+                    hint.Text = "请先把旧版脚本改为逐行命令和终端流程指令。";
+                    hint.ForeColor = Ui.Red;
+                    command.Focus();
+                    return;
+                }
+                string text = passwordMode ? "" : !keepLegacy && !flowMode && sequence.Checked ?
+                    CommandShortcut.NormalizeSequence(command.Text) : command.Text;
+                string assignments = variables.Assignments();
+                if (!passwordMode)
+                {
+                    Dictionary<string, string> parsed;
+                    if (!CommandShortcut.TryReadVariables(assignments, out parsed))
+                    {
+                        hint.Text = "请每行填写一个变量，例如 $txt=123.txt。变量名可用英文字母、数字和下划线，且不能重复或以数字开头。";
+                        hint.ForeColor = Ui.Red;
+                        variables.Focus();
+                        return;
+                    }
+                }
                 var value = new CommandShortcut { Id = current == null ? Guid.NewGuid() : current.Id,
-                    Name = name.Text.Trim(), Command = passwordMode ? "" : command.Text, AutoExecute = !passwordMode && autoExecute.Checked };
+                    Name = name.Text.Trim(), Command = text,
+                    AutoExecute = !passwordMode && (flowMode ? autoExecuteBeforeFlow : autoExecute.Checked),
+                    Variables = passwordMode || !recognize.Checked ? null : assignments, ShellScript = keepLegacy,
+                    TerminalFlow = flowMode };
+                if (flowMode)
+                {
+                    try { ShortcutTerminalFlow.Parse(text, null); }
+                    catch (InvalidDataException error)
+                    {
+                        hint.Text = error.Message;
+                        hint.ForeColor = Ui.Red;
+                        command.Focus();
+                        return;
+                    }
+                }
                 if (passwordMode)
                 {
-                    if (command.TextLength == 0 && current != null) value.ProtectedPassword = current.ProtectedPassword;
-                    else if (command.TextLength != 0 && CommandShortcut.IsSingleLine(command.Text))
+                    if (password.TextLength == 0 && current != null) value.ProtectedPassword = current.ProtectedPassword;
+                    else if (password.TextLength != 0 && CommandShortcut.IsSingleLine(password.Text))
                     {
-                        try { value.SavePassword(command.Text); }
+                        try { value.SavePassword(password.Text); }
                         catch (CryptographicException) { hint.Text = "当前 Windows 账户无法加密密码。"; hint.ForeColor = Ui.Red; return; }
                     }
                 }
-                if (!value.IsValid())
+                if (!value.IsValid() || (!passwordMode && !keepLegacy && !flowMode && !sequence.Checked && !CommandShortcut.IsSingleLine(text)))
                 {
-                    hint.Text = passwordMode ? "请输入一行密码。" : "请输入一行命令。";
+                    hint.Text = passwordMode ? "请输入一行密码。" :
+                        sequence.Checked ? "请输入有效的命令。" :
+                        "请输入一行命令，或勾选「多条命令」。";
                     hint.ForeColor = Ui.Red;
-                    command.Focus();
+                    if (passwordMode) password.Focus();
+                    else command.Focus();
                     return;
                 }
                 Shortcut = value;
@@ -97,11 +228,23 @@ namespace SuperTerm
             };
             cancel.DialogResult = DialogResult.Cancel;
             buttons.Controls.AddRange(new Control[] { save, cancel });
-            layout.Controls.Add(buttons, 1, 6);
-            Controls.Add(layout);
+            layout.Controls.Add(buttons, 1, 8);
+            viewport.Controls.Add(layout);
+            Controls.Add(viewport);
             AcceptButton = save;
             CancelButton = cancel;
-            Shown += delegate { if (current == null) name.Focus(); else command.Focus(); };
+            Shown += delegate
+            {
+                float scale = layout.RowStyles[1].Height / 44F;
+                commandHeight = (int)Math.Round(CommandFieldHeight * scale);
+                variablesHeight = (int)Math.Round(VariableFieldHeight * scale);
+                optionHeight = (int)Math.Round(OptionHeight * scale);
+                fit();
+                refreshVariables();
+                if (current == null) name.Focus();
+                else if (authentication.Checked) password.Focus();
+                else command.Focus();
+            };
         }
 
         public static Guid? Edit(IWin32Window owner, CommandShortcutStore store, CommandShortcut current)
@@ -146,10 +289,10 @@ namespace SuperTerm
         private readonly TextBox search = new TextBox { AccessibleName = "搜索快捷命令" };
         private readonly Label status = Ui.Label("", Ui.Muted);
         private readonly ListView list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true,
-            MultiSelect = false, HideSelection = false, HeaderStyle = ColumnHeaderStyle.Nonclickable,
+            MultiSelect = true, HideSelection = false, HeaderStyle = ColumnHeaderStyle.Nonclickable,
             BorderStyle = BorderStyle.None, ShowItemToolTips = true, AccessibleName = "快捷命令列表", AllowDrop = true };
 
-        private CommandShortcut Selected { get { return list.SelectedItems.Count == 0 ? null : (CommandShortcut)list.SelectedItems[0].Tag; } }
+        private CommandShortcut Selected { get { return list.SelectedItems.Count == 1 ? (CommandShortcut)list.SelectedItems[0].Tag : null; } }
 
         public CommandShortcutWindow(CommandShortcutStore store, Action changed) : base(false)
         {
@@ -157,44 +300,105 @@ namespace SuperTerm
             this.changed = changed;
             entries = store.Load();
             Text = "快捷命令管理";
-            ClientSize = new Size(728, 480);
+            ClientSize = new Size(754, 480);
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
 
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5,
                 Padding = new Padding(18, 0, 18, 12) };
-            foreach (int height in new[] { 49, 42, 42 }) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, height));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 49));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
+            layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 47));
             layout.Controls.Add(Caption(Text, false), 0, 0);
-            var searchRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+            var searchRow = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
             searchRow.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 53));
             searchRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            searchRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
             searchRow.Controls.Add(Ui.Label("搜索", Ui.Muted), 0, 0);
             searchRow.Controls[0].Anchor = AnchorStyles.Left;
             searchRow.Controls.Add(new DialogField(search) { Dock = DockStyle.Fill }, 1, 0);
-            search.TextChanged += delegate { RefreshList(Selected == null ? (Guid?)null : Selected.Id); };
+            search.TextChanged += delegate { RefreshListKeeping(SelectedIds()); };
             layout.Controls.Add(searchRow, 0, 1);
 
-            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, WrapContents = false, Margin = Padding.Empty, Padding = new Padding(0, 4, 0, 0) };
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Margin = Padding.Empty, Padding = new Padding(0, 4, 0, 3) };
             AddAction(actions, "添加", Glyph.Plus, () => Edit(null));
             var edit = AddAction(actions, "编辑", Glyph.None, () => Edit(Selected));
             var delete = AddAction(actions, "删除", Glyph.None, Delete);
             var up = AddAction(actions, "上移", Glyph.ChevronUp, () => MoveSelection(-1));
             var down = AddAction(actions, "下移", Glyph.Chevron, () => MoveSelection(1));
             AddAction(actions, "导入", Glyph.Import, Import);
-            var export = AddAction(actions, "导出", Glyph.Export, Export);
+            var export = Ui.Button("导出", ButtonKind.Secondary, Glyph.Export);
+            export.Size = new Size(78, 29);
+            var exportMenu = Ui.FieldMenu(false);
+            exportMenu.Name = "CommandShortcutExportMenu";
+            var exportSelected = exportMenu.Items.Add("导出所选…", null, delegate { Export(SelectedIds()); });
+            var exportAll = exportMenu.Items.Add("导出全部…", null, delegate { Export(null); });
+            export.Click += delegate
+            {
+                int count = list.SelectedItems.Cast<ListViewItem>().Count(row => !((CommandShortcut)row.Tag).ForAuthentication);
+                exportSelected.Text = count == 0 ? "导出所选…" : "导出所选（" + count + " 条）…";
+                exportSelected.Enabled = count != 0;
+                exportAll.Enabled = entries.Any(entry => !entry.ForAuthentication);
+                exportMenu.Show(export, new Point(0, export.Height));
+            };
+            Disposed += delegate { exportMenu.Dispose(); };
+            actions.Controls.Add(export);
             layout.Controls.Add(actions, 0, 2);
+
+            var display = new TableLayoutPanel { AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = new Padding(12, 0, 0, 0) };
+            display.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            display.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            display.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            var perRow = Ui.Choice(new object[] { "单行" }.Concat(Enumerable.Range(1, AppPreferences.MaxCommandShortcutsPerRow)
+                .Select(value => (object)value.ToString(CultureInfo.InvariantCulture))).ToArray());
+            perRow.AccessibleName = "每行显示的快捷命令数";
+            perRow.MaxDropDownItems = 8;
+            perRow.Width = 88;
+            perRow.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+            perRow.Margin = new Padding(0, 3, 0, 0);
+            perRow.SelectedIndex = AppPreferences.Load().CommandShortcutsPerRow;
+            perRow.SelectedIndexChanged += delegate
+            {
+                try
+                {
+                    var preferences = AppPreferences.Load();
+                    preferences.CommandShortcutsPerRow = perRow.SelectedIndex;
+                    preferences.Save();
+                    this.changed();
+                }
+                catch (Exception error) { status.ForeColor = Ui.Red; status.Text = error.Message; }
+            };
+            var perRowLabel = Ui.Label("每行显示", Ui.Muted);
+            perRowLabel.Anchor = AnchorStyles.Left;
+            perRowLabel.Margin = new Padding(0, 0, 8, 0);
+            display.Controls.Add(perRowLabel, 0, 0);
+            display.Controls.Add(perRow, 1, 0);
+            searchRow.Controls.Add(display, 2, 0);
+            perRow.SizeChanged += delegate
+            {
+                // The native combo adjusts its height when its handle acquires the monitor DPI.
+                layout.RowStyles[1].Height = Math.Max(layout.RowStyles[1].Height, perRow.Height + 2 * perRow.Margin.Top);
+            };
 
             list.Columns.Add("名称", 220);
             list.Columns.Add("命令", 440);
+            list.KeyDown += delegate(object sender, KeyEventArgs args)
+            {
+                if (args.KeyData != (Keys.Control | Keys.A)) return;
+                foreach (ListViewItem row in list.Items) row.Selected = true;
+                args.SuppressKeyPress = true;
+            };
             var listFrame = new ThemeFrame { Dock = DockStyle.Fill, Margin = new Padding(0, 4, 0, 0) };
             listFrame.Controls.Add(list);
             list.ItemActivate += delegate { edit.PerformClick(); };
             list.ItemDrag += delegate(object sender, ItemDragEventArgs e)
             {
                 var row = e.Item as ListViewItem;
-                if (row == null || e.Button != MouseButtons.Left) return;
+                if (row == null || e.Button != MouseButtons.Left || list.SelectedItems.Count > 1) return;
                 var data = new DataObject();
                 data.SetData(DragFormat, false, ((CommandShortcut)row.Tag).Id.ToString("N"));
                 list.DoDragDrop(data, DragDropEffects.Move);
@@ -215,7 +419,7 @@ namespace SuperTerm
             };
             updateActions = delegate
             {
-                int index = list.SelectedIndices.Count == 0 ? -1 : list.SelectedIndices[0];
+                int index = list.SelectedIndices.Count == 1 ? list.SelectedIndices[0] : -1;
                 edit.Enabled = delete.Enabled = index >= 0;
                 up.Enabled = index > 0;
                 down.Enabled = index >= 0 && index < list.Items.Count - 1;
@@ -238,7 +442,12 @@ namespace SuperTerm
             layout.Controls.Add(footer, 0, 4);
             Controls.Add(layout);
             CancelButton = close;
-            Load += delegate { RefreshList(null); };
+            Load += delegate
+            {
+                var area = Screen.FromControl(Owner ?? this).WorkingArea;
+                Size = new Size(Math.Min(Width, area.Width - 20), Math.Min(Height, area.Height - 20));
+                RefreshList(null);
+            };
             Shown += delegate { search.Focus(); };
         }
 
@@ -281,6 +490,18 @@ namespace SuperTerm
 
         private void RefreshList(Guid? selection)
         {
+            var ids = new HashSet<Guid>();
+            if (selection.HasValue) ids.Add(selection.Value);
+            RefreshListKeeping(ids);
+        }
+
+        private HashSet<Guid> SelectedIds()
+        {
+            return new HashSet<Guid>(list.SelectedItems.Cast<ListViewItem>().Select(row => ((CommandShortcut)row.Tag).Id));
+        }
+
+        private void RefreshListKeeping(HashSet<Guid> selection)
+        {
             string query = search.Text.Trim();
             var filtered = entries.Where(entry => entry.Title.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0 ||
                 entry.Command.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
@@ -290,11 +511,11 @@ namespace SuperTerm
                 list.Items.Clear();
                 foreach (var entry in filtered)
                 {
-                    var row = new ListViewItem(new[] { entry.Title, entry.ForAuthentication ? "密码认证 · 自动提交" : entry.Command })
+                    var row = new ListViewItem(new[] { entry.Title, entry.ForAuthentication ? "密码认证 · 自动提交" : entry.Summary })
                         { Tag = entry, ToolTipText = entry.Title };
                     if (list.Items.Count % 2 != 0) row.BackColor = Ui.Shell;
                     list.Items.Add(row);
-                    if (entry.Id == selection) { row.Selected = true; row.EnsureVisible(); }
+                    if (selection.Contains(entry.Id)) { row.Selected = true; row.EnsureVisible(); }
                 }
             }
             finally { list.EndUpdate(); }
@@ -349,16 +570,43 @@ namespace SuperTerm
             }
         }
 
-        private void Export()
+        private void Export(HashSet<Guid> selection)
         {
-            using (var dialog = new SaveFileDialog { Filter = "快捷命令 JSON (*.json)|*.json", DefaultExt = "json",
-                FileName = "SuperTerm-快捷命令.json", RestoreDirectory = true })
+            try
             {
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                var snapshot = store.Exportable();
-                ProfileStore.WriteAtomically(dialog.FileName, file => CommandShortcutStore.Write(file, snapshot));
-                status.Text = "已导出 " + snapshot.Length + " 条快捷命令";
+                var snapshot = store.Exportable(selection);
+                if (snapshot.Length == 0) { status.Text = "没有可导出的快捷命令。"; return; }
+                if (ExportFile(this, snapshot, selection == null || selection.Count > 1))
+                {
+                    status.ForeColor = Ui.Muted;
+                    status.Text = "已导出 " + snapshot.Length + " 条快捷命令";
+                }
             }
+            catch (Exception error) { status.ForeColor = Ui.Red; status.Text = error.Message; }
+        }
+
+        internal static bool ExportFile(IWin32Window owner, CommandShortcut[] snapshot, bool batch = false)
+        {
+            using (var dialog = new SaveFileDialog { Title = "导出快捷命令", Filter = "快捷命令 JSON (*.json)|*.json", DefaultExt = "json",
+                FileName = ExportName(snapshot, batch), RestoreDirectory = true })
+            {
+                if (dialog.ShowDialog(owner) != DialogResult.OK) return false;
+                ProfileStore.WriteAtomically(dialog.FileName, file => CommandShortcutStore.Write(file, snapshot));
+                return true;
+            }
+        }
+
+        private static string ExportName(CommandShortcut[] snapshot, bool batch)
+        {
+            string date = DateTime.Now.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+            if (batch || snapshot.Length != 1) return "SuperTerm快捷命令_" + date + ".json";
+
+            char[] invalid = Path.GetInvalidFileNameChars();
+            string title = new string(snapshot[0].Name.Select(c => invalid.Contains(c) ? '_' : c).ToArray()).Trim(' ', '.');
+            if (title.Length == 0) title = "未命名";
+            if (Regex.IsMatch(title, @"\A(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])\.", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                title = "_" + title;
+            return title + "-快捷命令_" + date + ".json";
         }
     }
 }

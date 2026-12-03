@@ -97,8 +97,9 @@ namespace SuperTerm
                     if (line.StartsWith("[", StringComparison.Ordinal))
                     {
                         string header = line.EndsWith("]", StringComparison.Ordinal) ? line.Substring(1, line.Length - 2) : "";
-                        section = header.StartsWith("Bookmarks", StringComparison.OrdinalIgnoreCase) &&
-                            header.Substring("Bookmarks".Length).All(Char.IsDigit);
+                        string suffix = header.StartsWith("Bookmarks", StringComparison.OrdinalIgnoreCase) ? header.Substring(9) : null;
+                        section = suffix != null && (suffix.Length == 0 ||
+                            (suffix[0] == '_' ? suffix.Length > 1 && suffix.Skip(1).All(Char.IsDigit) : suffix.All(Char.IsDigit)));
                         found |= section;
                         folder = "";
                         continue;

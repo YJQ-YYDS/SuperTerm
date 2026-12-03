@@ -18,6 +18,8 @@ namespace SuperTerm
         private bool suppressMouseMenu;
         private Point? lastMousePosition;
 
+        private bool ApplicationInput { get { return connected && (buffer.Alternate || buffer.ApplicationCursor); } }
+
         private bool TerminalMouseEnabled
         {
             get { return connected && !serialTransport && buffer.MouseMode != 0 && (ModifierKeys & Keys.Shift) == 0; }
