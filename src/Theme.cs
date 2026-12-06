@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
@@ -10,25 +11,14 @@ namespace SuperTerm
     {
         None, Terminal, Connect, Disconnect, Settings, Minus, Plus, Clear, Copy, Minimize, Maximize, Restore,
         Close, Chevron, ChevronUp, TriangleLeft, TriangleRight, FileTransfer, Save, NewWindow, History, Folder, Import, Export, Refresh, Gear,
-        FolderOpen, SerialPort, Lock, Network, SecureTransfer, File, Shield
+        FolderOpen, SerialPort, Lock, Network, SecureTransfer, File, Shield, Record, StopRecording, TextExport, Desktop, Info, Search
     }
     internal enum ButtonKind { Primary, Secondary, Quiet, Caption, Close }
 
-    internal static class Ui
+    internal static partial class Ui
     {
-        public static readonly Color Shell = ColorTranslator.FromHtml("#FAFBFD");
-        public static readonly Color Panel = ColorTranslator.FromHtml("#F0F3F7");
-        public static readonly Color Field = Color.White;
         public static readonly Color Surface = ColorTranslator.FromHtml("#11151A");
         public static readonly Color TerminalInk = ColorTranslator.FromHtml("#E5EBF3");
-        public static readonly Color Ink = ColorTranslator.FromHtml("#172535");
-        public static readonly Color Muted = ColorTranslator.FromHtml("#526378");
-        public static readonly Color Line = ColorTranslator.FromHtml("#D2DBE6");
-        public static readonly Color Hover = ColorTranslator.FromHtml("#E6EDF5");
-        public static readonly Color Accent = ColorTranslator.FromHtml("#2765AA");
-        public static readonly Color Pressed = ColorTranslator.FromHtml("#1E518A");
-        public static readonly Color Red = ColorTranslator.FromHtml("#A62943");
-        public static readonly Color Green = ColorTranslator.FromHtml("#206B4D");
         public static readonly Color BrandFill = ColorTranslator.FromHtml("#83E6C3");
         public static readonly Color BrandInk = ColorTranslator.FromHtml("#132921");
         public static readonly Font Font = new Font("Microsoft YaHei UI", 9F);
@@ -65,6 +55,15 @@ namespace SuperTerm
             public override Color MenuBorder { get { return Line; } }
             public override Color MenuItemBorder { get { return Hover; } }
             public override Color MenuItemSelected { get { return Hover; } }
+            public override Color MenuItemSelectedGradientBegin { get { return Hover; } }
+            public override Color MenuItemSelectedGradientEnd { get { return Hover; } }
+            public override Color ImageMarginGradientBegin { get { return Panel; } }
+            public override Color ImageMarginGradientMiddle { get { return Panel; } }
+            public override Color ImageMarginGradientEnd { get { return Panel; } }
+            public override Color CheckBackground { get { return SelectedFill; } }
+            public override Color CheckSelectedBackground { get { return SelectedHover; } }
+            public override Color SeparatorDark { get { return Line; } }
+            public override Color SeparatorLight { get { return Field; } }
         }
 
         public static GraphicsPath Rounded(Rectangle bounds, int radius)
@@ -96,6 +95,11 @@ namespace SuperTerm
             {
                 switch (glyph)
                 {
+                    case Glyph.Desktop:
+                        graphics.DrawRectangle(pen, 2, 2.5F, 12, 8.5F);
+                        graphics.DrawLine(pen, 8, 11, 8, 13.5F);
+                        graphics.DrawLine(pen, 4.5F, 13.5F, 11.5F, 13.5F);
+                        break;
                     case Glyph.Terminal:
                         graphics.DrawLines(pen, new[] { new PointF(2.5F, 4.5F), new PointF(6.5F, 8F), new PointF(2.5F, 11.5F) });
                         graphics.DrawLine(pen, 8.5F, 11.5F, 13.5F, 11.5F);
@@ -134,6 +138,10 @@ namespace SuperTerm
                     case Glyph.Copy:
                         graphics.DrawRectangle(pen, 6, 5, 7, 8);
                         graphics.DrawLines(pen, new[] { new PointF(10, 2.5F), new PointF(3, 2.5F), new PointF(3, 10) });
+                        break;
+                    case Glyph.Search:
+                        graphics.DrawEllipse(pen, 3, 3, 7, 7);
+                        graphics.DrawLine(pen, 9, 9, 13, 13);
                         break;
                     case Glyph.Minimize: graphics.DrawLine(pen, 3, 8, 13, 8); break;
                     case Glyph.Maximize: graphics.DrawRectangle(pen, 3.5F, 3.5F, 9, 9); break;
@@ -214,6 +222,11 @@ namespace SuperTerm
                         graphics.DrawLine(pen, 5F, 13.5F, 11F, 13.5F);
                         graphics.DrawLine(pen, 8F, 11F, 8F, 13.5F);
                         break;
+                    case Glyph.Info:
+                        graphics.DrawEllipse(pen, 2F, 2F, 12F, 12F);
+                        graphics.DrawLine(pen, 8F, 7.5F, 8F, 11F);
+                        using (var dot = new SolidBrush(color)) graphics.FillEllipse(dot, 7.2F, 4.6F, 1.6F, 1.6F);
+                        break;
                     case Glyph.SecureTransfer:
                         graphics.DrawLines(pen, new[] { new PointF(2F, 5F), new PointF(14F, 5F), new PointF(11F, 2F) });
                         graphics.DrawLines(pen, new[] { new PointF(14F, 11F), new PointF(2F, 11F), new PointF(5F, 14F) });
@@ -222,6 +235,22 @@ namespace SuperTerm
                         graphics.DrawPolygon(pen, new[] { new PointF(4F, 2F), new PointF(9F, 2F), new PointF(12.5F, 5.5F),
                             new PointF(12.5F, 14F), new PointF(4F, 14F) });
                         graphics.DrawLines(pen, new[] { new PointF(9F, 2F), new PointF(9F, 5.5F), new PointF(12.5F, 5.5F) });
+                        break;
+                    case Glyph.Record:
+                        using (var record = new SolidBrush(ColorTranslator.FromHtml("#D22D48")))
+                            graphics.FillEllipse(record, 3F, 3F, 10F, 10F);
+                        break;
+                    case Glyph.StopRecording:
+                        using (var stop = new SolidBrush(ColorTranslator.FromHtml("#D22D48")))
+                            graphics.FillRectangle(stop, 3F, 3F, 10F, 10F);
+                        break;
+                    case Glyph.TextExport:
+                        graphics.DrawLines(pen, new[] { new PointF(9F, 13.5F), new PointF(3F, 13.5F), new PointF(3F, 2F),
+                            new PointF(8F, 2F), new PointF(11F, 5F), new PointF(11F, 7F) });
+                        graphics.DrawLine(pen, 5F, 6F, 8F, 6F);
+                        graphics.DrawLine(pen, 5F, 9F, 7F, 9F);
+                        graphics.DrawLines(pen, new[] { new PointF(10F, 9F), new PointF(13.5F, 12F), new PointF(10F, 15F) });
+                        graphics.DrawLine(pen, 8F, 12F, 13.5F, 12F);
                         break;
                     case Glyph.Import:
                     case Glyph.Export:
@@ -272,11 +301,11 @@ namespace SuperTerm
         {
             float scale = e.Graphics.DpiX / 96F;
             e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            e.Graphics.Clear(Parent == null ? Ui.Shell : Parent.BackColor);
+            Ui.PaintControlBackdrop(this, e.Graphics);
             var bounds = new Rectangle(1, 1, Math.Max(1, Width - 3), Math.Max(1, Height - 3));
             bool primary = Kind == ButtonKind.Primary;
             bool outlined = Kind == ButtonKind.Secondary;
-            Color baseFill = primary ? Ui.Accent : active ? ColorTranslator.FromHtml("#E0ECFA") : outlined ? Ui.Field : Color.Transparent;
+            Color baseFill = primary ? Ui.PrimaryFill : active ? Ui.SelectedFill : outlined ? Ui.Field : Color.Transparent;
             Color face = primary ? Color.White : active ? Ui.Pressed : Ui.Ink;
             Color fill = baseFill;
             if (!Enabled)
@@ -286,19 +315,20 @@ namespace SuperTerm
             }
             else if (pressed || hover)
             {
-                fill = primary ? (pressed ? Ui.Pressed : ColorTranslator.FromHtml("#245A97")) :
+                fill = primary ? (pressed ? Ui.PrimaryFill : Ui.PrimaryHover) :
                     Kind == ButtonKind.Close ? ColorTranslator.FromHtml(pressed ? "#8C303B" : "#A9414E") :
-                    active ? ColorTranslator.FromHtml("#D1E3F7") : pressed ? Ui.Line : Ui.Hover;
+                    active ? Ui.SelectedHover : pressed ? Ui.Line : Ui.Hover;
                 if (Kind == ButtonKind.Close)
                     face = Color.White;
             }
+            bool keyboardFocus = Enabled && Focused && ShowFocusCues;
             using (var path = Ui.Rounded(bounds, (int)(7 * scale)))
             using (var brush = new SolidBrush(fill))
-            using (var pen = new Pen(Focused && ShowFocusCues ? Ui.Accent : Ui.Line))
+            using (var pen = new Pen(keyboardFocus ? Ui.Accent : Ui.Line, keyboardFocus ? Math.Max(1.5F, scale) : 1F))
             {
                 if (fill.A != 0)
                     e.Graphics.FillPath(brush, path);
-                if (outlined || (Focused && ShowFocusCues))
+                if (outlined || keyboardFocus)
                     e.Graphics.DrawPath(pen, path);
             }
             bool hasIcon = glyph != Glyph.None;
@@ -309,11 +339,18 @@ namespace SuperTerm
                 TextRenderer.MeasureText(e.Graphics, Text, Font, new Size(32768, 32768), buttonText).Width;
             if (TextAlign == ContentAlignment.MiddleLeft)
             {
-                int inset = Math.Max(3, Math.Min((int)Math.Round(12 * scale), (Width - textWidth - (hasIcon ? iconSize + gap : 0)) / 2));
-                int available = Math.Max(1, Width - inset * 2 - (hasIcon ? iconSize + gap : 0));
-                TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(inset, 0, available, Height), face, Ui.TextFlags);
+                int iconSpace = hasIcon ? iconSize + gap : 0;
+                bool iconBeforeText = TextImageRelation == TextImageRelation.ImageBeforeText;
+                int standardInset = (int)Math.Round(12 * scale);
+                int inset = iconBeforeText ? standardInset : Math.Max(3, Math.Min(standardInset, (Width - textWidth - iconSpace) / 2));
+                int textLeft = inset + (iconBeforeText ? iconSpace : 0);
+                int available = Math.Max(1, Width - inset * 2 - iconSpace);
+                TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(textLeft, 0, available, Height), face, Ui.TextFlags);
                 if (hasIcon)
-                    Ui.DrawGlyph(e.Graphics, glyph, face, new RectangleF(Width - inset - iconSize, (Height - iconSize) / 2F, iconSize, iconSize));
+                {
+                    int iconLeft = iconBeforeText ? inset : Width - inset - iconSize;
+                    Ui.DrawGlyph(e.Graphics, glyph, face, new RectangleF(iconLeft, (Height - iconSize) / 2F, iconSize, iconSize));
+                }
                 return;
             }
             if (hasIcon && Text.Length != 0 && Width < textWidth + iconSize + gap + 6)
@@ -355,7 +392,7 @@ namespace SuperTerm
             e.Graphics.Clear(Parent.BackColor);
             var color = Enabled && Checked ? Ui.Accent : Ui.Line;
             using (var path = Ui.Rounded(new Rectangle(1, offset, side, side), (int)(4 * scale)))
-            using (var background = new SolidBrush(Checked && Enabled ? Ui.Accent : Ui.Field))
+            using (var background = new SolidBrush(Checked && Enabled ? Ui.PrimaryFill : Ui.Field))
             using (var edge = new Pen(Focused && ShowFocusCues ? Ui.Accent : color))
             {
                 e.Graphics.FillPath(background, path);
@@ -384,6 +421,7 @@ namespace SuperTerm
             BackColor = Ui.Field;
             ForeColor = Ui.Ink;
             ItemHeight = 28;
+            DpiChangedAfterParent += delegate { if (IsHandleCreated) TightenHeight(); };
         }
 
         protected override void OnHandleCreated(EventArgs e)
@@ -557,7 +595,7 @@ namespace SuperTerm
             {
                 SetBkColor(m.WParam, ColorTranslator.ToWin32(Ui.Field));
                 SetTextColor(m.WParam, ColorTranslator.ToWin32(Enabled ? Ui.Ink : Ui.Muted));
-                m.Result = ListBackground.Handle;
+                m.Result = ListBackground.For(Ui.Field);
                 return;
             }
             if ((m.Msg == print || m.Msg == printClient) && m.WParam != IntPtr.Zero)
@@ -597,8 +635,8 @@ namespace SuperTerm
                     RedrawField();
                     break;
                 case windowPositionChanged:
-                    LayoutEditor();
-                    RedrawField();
+                    // Geometry changes already reach OnSizeChanged. Coalesce paint during window drags.
+                    Invalidate();
                     break;
             }
         }
@@ -636,13 +674,15 @@ namespace SuperTerm
             float scale = graphics.DpiX / 96F;
             int arrowWidth = (int)Math.Round(26 * scale);
             var bounds = new Rectangle(0, 0, Math.Max(1, Width - 1), Math.Max(1, Height - 1));
+            // Paint the entire backing buffer before blending the rounded outline.
+            graphics.SmoothingMode = SmoothingMode.None;
+            Ui.PaintControlBackdrop(this, graphics);
+
             graphics.SmoothingMode = SmoothingMode.AntiAlias;
             using (var path = Ui.Rounded(bounds, (int)Math.Round(7 * scale)))
             using (var fill = new SolidBrush(Enabled ? Ui.Field : Ui.Panel))
-            using (var corners = new SolidBrush(Parent == null ? Ui.Shell : Parent.BackColor))
             using (var pen = new Pen(ContainsFocus || DroppedDown ? Ui.Pressed : Ui.Line))
             {
-                graphics.FillRectangle(corners, ClientRectangle);
                 graphics.FillPath(fill, path);
                 if (drawText)
                     DrawField(graphics, bounds, Text);
@@ -669,7 +709,19 @@ namespace SuperTerm
 
         private static class ListBackground
         {
-            internal static readonly IntPtr Handle = CreateSolidBrush(ColorTranslator.ToWin32(Ui.Field));
+            private static readonly Dictionary<int, IntPtr> Brushes = new Dictionary<int, IntPtr>();
+
+            internal static IntPtr For(Color color)
+            {
+                int key = ColorTranslator.ToWin32(color);
+                IntPtr brush;
+                if (!Brushes.TryGetValue(key, out brush))
+                {
+                    brush = CreateSolidBrush(key);
+                    Brushes.Add(key, brush);
+                }
+                return brush;
+            }
         }
 
         [StructLayout(LayoutKind.Sequential, Size = 32)]
@@ -736,17 +788,35 @@ namespace SuperTerm
     {
         public Color Outline { get; set; }
         public bool HighlightFocus { get; set; }
+        public bool RoundedOutline { get; set; }
         public ThemeFrame()
         {
-            SetStyle(ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
             BackColor = Ui.Field;
             Padding = new Padding(1);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            using (var pen = new Pen(HighlightFocus && ContainsFocus ? Ui.Accent : Outline.IsEmpty ? Ui.Line : Outline))
-                e.Graphics.DrawRectangle(pen, 0, 0, Width - 1, Height - 1);
+            if (Width > 1 && Height > 1)
+            {
+                var bounds = new Rectangle(0, 0, Width - 1, Height - 1);
+                using (var pen = new Pen(HighlightFocus && ContainsFocus ? Ui.Accent : Outline.IsEmpty ? Ui.Line : Outline))
+                {
+                    if (RoundedOutline)
+                    {
+                        e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                        Ui.PaintControlBackdrop(this, e.Graphics);
+                        using (var path = Ui.Rounded(bounds, (int)Math.Round(7 * e.Graphics.DpiX / 96F)))
+                        using (var fill = new SolidBrush(BackColor))
+                        {
+                            e.Graphics.FillPath(fill, path);
+                            e.Graphics.DrawPath(pen, path);
+                        }
+                    }
+                    else e.Graphics.DrawRectangle(pen, bounds);
+                }
+            }
             base.OnPaint(e);
         }
     }

@@ -29,6 +29,8 @@ namespace SuperTerm
 
         private ShortcutTerminalFlow(List<Step> steps) { this.steps = steps; }
 
+        public ShortcutTerminalFlow NewRun() { return new ShortcutTerminalFlow(steps); }
+
         public static ShortcutTerminalFlow Parse(string text, Dictionary<string, string> variables)
         {
             var steps = new List<Step>();

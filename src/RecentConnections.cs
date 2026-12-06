@@ -17,6 +17,8 @@ namespace SuperTerm
         [DataMember] public SessionProfile Profile;
         [DataMember] public DateTime ConnectedAtUtc;
         [DataMember(EmitDefaultValue = false)] public string Label;
+        [DataMember(EmitDefaultValue = false)] public bool RdpLoginVerified;
+        public bool IsRdpLaunch { get { return !Profile.IsSerial && Profile.Protocol == NetworkProtocol.Rdp && !RdpLoginVerified; } }
         public string DisplayName { get { return Label ?? Profile.Name; } }
     }
 
@@ -54,6 +56,11 @@ namespace SuperTerm
 
         public void Record(SessionProfile profile)
         {
+            Record(profile, false);
+        }
+
+        public void Record(SessionProfile profile, bool rdpLoginVerified)
+        {
             var snapshot = profile.CopyWithoutCredentials();
             snapshot.Folder = null;
             snapshot.Validate();
@@ -62,7 +69,7 @@ namespace SuperTerm
                 var previous = entries.Find(item => SameSession(item.Profile, snapshot));
                 if (previous != null) entries.Remove(previous);
                 entries.Add(new RecentConnection { Profile = snapshot, ConnectedAtUtc = DateTime.UtcNow,
-                    Label = previous == null ? null : previous.Label });
+                    Label = previous == null ? null : previous.Label, RdpLoginVerified = rdpLoginVerified });
             });
         }
 
@@ -161,10 +168,10 @@ namespace SuperTerm
             recent.Visible = count > 0;
         }
 
-        private void RecordRecentConnection(SessionProfile profile)
+        private void RecordRecentConnection(SessionProfile profile, bool rdpLoginVerified = false)
         {
             if (profile == null || recentConnectionCount == 0) return;
-            try { recentConnections.Record(profile); }
+            try { recentConnections.Record(profile, rdpLoginVerified); }
             catch (Exception error) { status.Text = "保存最近连接失败 · " + error.Message; }
         }
 
@@ -269,8 +276,8 @@ namespace SuperTerm
             list.SmallImageList = icons;
             list.Columns.Add("会话", 178);
             list.Columns.Add("协议", 78);
-            list.Columns.Add("地址 / 串口", 296);
-            list.Columns.Add("连接时间", 133);
+            list.Columns.Add("地址 / 串口", 260);
+            list.Columns.Add("时间 / 状态", 174);
             list.ItemActivate += delegate { ConnectSelected(); };
             list.SelectedIndexChanged += delegate { connect.Enabled = list.SelectedItems.Count == 1; };
             list.MouseUp += delegate(object sender, MouseEventArgs e)
@@ -327,7 +334,8 @@ namespace SuperTerm
                 string endpoint = profile.IsSerial ? profile.ComPort + " · " + profile.Serial.Baud + " bps" :
                     MainWindow.SshEndpoint(profile);
                 return new ListViewItem(new[] { entry.DisplayName, protocol, endpoint,
-                    entry.ConnectedAtUtc.ToLocalTime().ToString("MM-dd HH:mm:ss") }, MainWindow.SessionIcon(profile))
+                    entry.ConnectedAtUtc.ToLocalTime().ToString("MM-dd HH:mm:ss") + (entry.IsRdpLaunch ? " · 已发起" : "") },
+                    MainWindow.SessionIcon(profile))
                 {
                     Tag = entry, ToolTipText = entry.DisplayName + " · " + protocol + " · " + endpoint
                 };

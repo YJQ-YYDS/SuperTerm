@@ -54,6 +54,7 @@ namespace SuperTerm
         public FileTransferPane(RemoteFiles remote, string endpoint, NetworkProtocol? fixedProtocol,
             RemoteFiles leftRemote, string leftEndpoint)
         {
+            SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
             browseToken = browseCancellation.Token;
             this.remote = remote;
             this.leftRemote = leftRemote;
@@ -312,6 +313,36 @@ namespace SuperTerm
             await Browse(null);
             if (leftRemote != null) BrowseLocal(null);
         }
+        public bool CanLoadDroppedFiles { get { return !closing && !IsBusy && remoteConnected; } }
+        public bool ShouldReconnectOnOpen { get { return !closing && !IsBusy && (!remoteConnected || rightDirectoryError != null); } }
+
+        public void LoadDroppedFiles(string[] paths, string directory)
+        {
+            if (closing || busy) return;
+            if (remoteConnected && remote.IsJumpUploadRoot(current))
+            {
+                Upload(paths, false, true);
+                return;
+            }
+
+            if (localDirectory == null) BrowseLocal(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+            Run("正在确认上传目录…", () => remote.ListUploadDestination(directory, browseToken),
+                ApplyDirectory, error => ReportDirectoryError(true, error), () => Upload(paths, false, true));
+        }
+
+        private bool ConfirmQueuedOverwrite(string target, TransferJob job)
+        {
+            job.Cancellation.ThrowIfCancellationRequested();
+            var answer = (DialogResult)Invoke(new Func<DialogResult>(() =>
+            {
+                if (closing || job.CancelRequested) return DialogResult.Cancel;
+                return MessageBox.Show(this, endpoint + "\r\n" + target + "\r\n\r\n服务器上已有同名文件。是否覆盖？",
+                    "上传文件", MessageBoxButtons.YesNoCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2);
+            }));
+            if (answer == DialogResult.Cancel) throw new OperationCanceledException();
+            return answer == DialogResult.Yes;
+        }
+
         public void Stop()
         {
             if (closing) return;
@@ -343,7 +374,7 @@ namespace SuperTerm
 
         private static ListView MakeList(string name)
         {
-            var list = new ListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true,
+            var list = new TransferListView { Dock = DockStyle.Fill, View = View.Details, FullRowSelect = true,
                 HideSelection = false, MultiSelect = true, AllowDrop = true, BorderStyle = BorderStyle.None,
                 AccessibleName = name, ShowItemToolTips = true, HeaderStyle = ColumnHeaderStyle.Clickable };
             list.Columns.Add("名称", 174);
@@ -353,9 +384,19 @@ namespace SuperTerm
             {
                 if (list.Width < 110) return;
                 int available = list.ClientSize.Width - SystemInformation.VerticalScrollBarWidth - 3;
-                list.Columns[0].Width = Math.Max(38, available - list.Columns[1].Width - list.Columns[2].Width);
+                var nameColumn = list.Columns[0];
+                int width = Math.Max(38, available - list.Columns[1].Width - list.Columns[2].Width);
+                if (nameColumn.Width != width) nameColumn.Width = width;
             };
             return list;
+        }
+
+        private sealed class TransferListView : ListView
+        {
+            public TransferListView()
+            {
+                DoubleBuffered = true;
+            }
         }
 
         private Control FileBrowser(string title, TextBox path, ListView list, Action go, Action parent, Action reload, bool server)
@@ -395,7 +436,8 @@ namespace SuperTerm
             create.Click += delegate { ShowCreateMenu(create, server); };
             heading.Controls.Add(create, 2, 0);
             browser.Controls.Add(heading, 0, 0);
-            var location = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty };
+            var location = new ThemeChromeTable { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1,
+                Margin = Padding.Empty, BufferChildWindows = true, UseGlassTint = false };
             location.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             location.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             location.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 38));
@@ -421,7 +463,8 @@ namespace SuperTerm
             open.Click += delegate { go(); };
             location.Controls.Add(open, 3, 0);
             browser.Controls.Add(location, 0, 1);
-            var search = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1, Margin = Padding.Empty };
+            var search = new ThemeChromeTable { Dock = DockStyle.Fill, ColumnCount = 3, RowCount = 1,
+                Margin = Padding.Empty, BufferChildWindows = true, UseGlassTint = false };
             search.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 42));
             search.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             search.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 28));
@@ -900,6 +943,11 @@ namespace SuperTerm
 
         private Task Upload(string[] selected, bool includeFolders)
         {
+            return Upload(selected, includeFolders, remote.IsJumpServer);
+        }
+
+        private Task Upload(string[] selected, bool includeFolders, bool confirmOverwrite)
+        {
             if (closing || !remoteConnected || current == null || selected.Length == 0) return Task.FromResult(0);
             var transport = SelectedProtocol;
             string destination = current;
@@ -915,7 +963,10 @@ namespace SuperTerm
                     else
                     {
                         if (!File.Exists(path)) throw new IOException("请选择可读取的本地文件。");
-                        remote.Upload(new[] { path }, destination, transport, job.FileProgress(), job.Cancellation);
+                        if (transport == NetworkProtocol.Sftp && confirmOverwrite)
+                            job.SkippedFile = !remote.UploadSftpFile(path, destination, job.FileProgress(), job.Cancellation,
+                                target => ConfirmQueuedOverwrite(target, job));
+                        else remote.Upload(new[] { path }, destination, transport, job.FileProgress(), job.Cancellation);
                     }
                 })).ToArray());
         }
@@ -941,7 +992,7 @@ namespace SuperTerm
                     throw new IOException("本地文件名有冲突，请分开下载。");
             }
             catch (Exception error) { ShowError(error); return Task.FromResult(0); }
-            var overwrite = paths.Where(File.Exists).ToArray();
+            var overwrite = paths.Where(path => File.Exists(LocalDownloadPath(path))).ToArray();
             if (overwrite.Length != 0 && MessageBox.Show(this, "本地目录已有同名文件，是否覆盖？", "文件下载",
                 MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
             {
@@ -955,7 +1006,7 @@ namespace SuperTerm
                 if (entry.Directory) DownloadFolder(entry, paths[index], transport, job);
                 else
                 {
-                    string local = paths[index], temp = local + "." + Guid.NewGuid().ToString("N") + ".part";
+                    string local = LocalDownloadPath(paths[index]), temp = LocalDownloadTemporaryPath(folder);
                     try
                     {
                         using (var output = new FileStream(temp, FileMode.CreateNew))
@@ -965,7 +1016,7 @@ namespace SuperTerm
                             progress(output.Length, output.Length);
                         }
                         job.Cancellation.ThrowIfCancellationRequested();
-                        if (overwrite.Contains(local) && File.Exists(local)) File.Replace(temp, local, null);
+                        if (overwrite.Contains(paths[index]) && File.Exists(local)) File.Replace(temp, local, null);
                         else File.Move(temp, local);
                     }
                     finally { if (File.Exists(temp)) File.Delete(temp); }
@@ -973,7 +1024,8 @@ namespace SuperTerm
             })).ToArray());
         }
 
-        private Task Run<T>(string message, Func<T> action, Action<T> completed, Action<Exception> failed = null)
+        private Task Run<T>(string message, Func<T> action, Action<T> completed, Action<Exception> failed = null,
+            Action afterSuccess = null)
         {
             if (busy || closing) return Task.FromResult(0);
             busy = true;
@@ -1006,6 +1058,7 @@ namespace SuperTerm
                     UpdateQueueButton();
                     done.SetResult(0);
                 }
+                if (error == null && !closing && afterSuccess != null) afterSuccess();
             });
             return done.Task;
         }
@@ -1037,6 +1090,17 @@ namespace SuperTerm
             else leftDirectoryError = message;
             UpdateDirectorySummary(server ? files : localList);
             ShowError(new IOException(message, error));
+        }
+
+        private static string LocalDownloadTemporaryPath(string directory)
+        {
+            return LocalDownloadPath(Path.Combine(directory, ".superterm-" + Guid.NewGuid().ToString("N") + ".part"));
+        }
+
+        private static string LocalDownloadPath(string path)
+        {
+            if (path.Length < 248 || path.StartsWith(@"\\?\", StringComparison.Ordinal)) return path;
+            return path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path.Substring(2) : @"\\?\" + path;
         }
 
         private static string SafeFileName(string name)

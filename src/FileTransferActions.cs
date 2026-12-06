@@ -389,9 +389,10 @@ namespace SuperTerm
         private void DownloadFolder(RemoteFile item, string destination, NetworkProtocol transport, TransferJob job)
         {
             if (item.Link) throw new IOException("请选择目录链接指向的目录。");
+            string staging = LocalDownloadPath(Path.Combine(Path.GetDirectoryName(destination), FolderTransferName()));
+            destination = LocalDownloadPath(destination);
             if (Directory.Exists(destination) || File.Exists(destination))
                 throw new IOException("本地目录已有同名文件或目录。");
-            string staging = Path.Combine(Path.GetDirectoryName(destination), FolderTransferName());
             Directory.CreateDirectory(staging);
             try
             {
@@ -417,7 +418,7 @@ namespace SuperTerm
         {
             job.Cancellation.ThrowIfCancellationRequested();
             if (item.Link) { job.SkipLink(item.Path); return; }
-            string path = Path.Combine(directory, SafeFileName(item.Name));
+            string path = LocalDownloadPath(Path.Combine(directory, SafeFileName(item.Name)));
             if (item.Directory)
             {
                 if (Directory.Exists(path) || File.Exists(path)) throw new IOException("本地目录已有同名文件或目录。");
@@ -426,7 +427,7 @@ namespace SuperTerm
             }
             else
             {
-                string temporary = path + "." + Guid.NewGuid().ToString("N") + ".part";
+                string temporary = LocalDownloadTemporaryPath(directory);
                 try
                 {
                     using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))

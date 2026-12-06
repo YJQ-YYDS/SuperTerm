@@ -28,6 +28,9 @@ namespace SuperTerm
             }
             var copy = Add("复制全部", Glyph.Copy, 94, terminal.CopyAll);
             var clear = Add("清屏", Glyph.Clear, 69, terminal.Clear);
+            var find = Add("", Glyph.Search, 30, terminal.ShowOutputSearch, focusTerminal: false);
+            find.AccessibleName = "查找终端输出";
+            hints.SetToolTip(find, "查找终端输出（Ctrl+Shift+F）");
             clear.Margin = new Padding(0, 1, 7, 1);
             ip = Add("IP", Glyph.None, 44, delegate { appearance.HighlightIp = !appearance.HighlightIp; Apply(true); });
             words = Add("关键词", Glyph.None, 59, delegate { appearance.HighlightWords = !appearance.HighlightWords; Apply(true); });
@@ -71,23 +74,26 @@ namespace SuperTerm
             Apply(false);
         }
 
-        private ThemeButton Add(string text, Glyph glyph, int width, Action action)
+        private ThemeButton Add(string text, Glyph glyph, int width, Action action, bool focusTerminal = true)
         {
             var button = Ui.Button(text, ButtonKind.Quiet, glyph);
             button.Size = new Size(width, 29);
             button.Margin = new Padding(0, 1, 1, 1);
-            button.Click += delegate { action(); terminal.Focus(); };
+            button.Click += delegate { action(); if (focusTerminal) terminal.Focus(); };
             Controls.Add(button);
             return button;
         }
 
         private void Customize()
         {
+            appearance.SyncTransparentTheme = TerminalAppearance.Load().SyncTransparentTheme;
             using (var dialog = new AppearanceWindow(appearance))
                 if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
                 {
                     appearance = dialog.Appearance;
-                    Apply(true);
+                    appearance.Save(saveTransparency: true);
+                    Apply(false);
+                    ThemeWindow.RefreshTerminalTransparency();
                 }
         }
 

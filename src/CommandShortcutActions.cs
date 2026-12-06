@@ -15,13 +15,15 @@ namespace SuperTerm
         private RowStyle shortcutRow;
         private bool shortcutBarVisible;
         private bool hideCommandShortcutBar;
+        private ShortcutVariablesWindow shortcutVariablesWindow;
 
         private Control BuildCommandShortcutBar()
         {
             shortcutBar = new CommandShortcutBar(() => EditCommandShortcut(null)) { Visible = false };
             shortcutBar.Insert += InsertCommandShortcut;
-            shortcutBar.MenuRequested += CommandShortcutMenu;
-            shortcutBar.Reordered += (id, anchor) => ChangeCommandShortcuts(() => commandShortcuts.Move(id, anchor, false));
+            shortcutBar.CreateContextMenu = CommandShortcutMenu;
+            shortcutBar.Moved += (id, parent, anchor, after) =>
+                ChangeCommandShortcuts(() => commandShortcuts.MoveTo(id, parent, anchor, after));
             shortcutBar.PreferredHeightChanged += UpdateShortcutBarHeight;
             RefreshCommandShortcuts();
             return shortcutBar;
@@ -49,7 +51,9 @@ namespace SuperTerm
             if (shortcutBar == null || closing) return;
             try
             {
-                shortcutBar.CommandsPerRow = AppPreferences.Load().CommandShortcutsPerRow;
+                var preferences = AppPreferences.Load();
+                shortcutBar.CommandsPerRow = preferences.CommandShortcutsPerRow;
+                shortcutBar.ShowCommandContent = preferences.ShowShortcutCommandContent;
                 shortcutBar.SetEntries(commandShortcuts.Load());
             }
             catch (Exception error) { status.Text = "读取快捷命令失败 · " + error.Message; }
@@ -68,9 +72,14 @@ namespace SuperTerm
 
         private void EditCommandShortcut(CommandShortcut current)
         {
+            EditCommandShortcut(current, Guid.Empty);
+        }
+
+        private void EditCommandShortcut(CommandShortcut current, Guid parent)
+        {
             try
             {
-                var id = CommandShortcutEditor.Edit(this, commandShortcuts, current);
+                var id = CommandShortcutEditor.Edit(this, commandShortcuts, current, parent);
                 if (!id.HasValue) return;
                 RefreshCommandShortcutWindows();
                 shortcutBar.Reveal(id.Value);
@@ -87,35 +96,59 @@ namespace SuperTerm
             catch (Exception error) { Warn(error.Message); }
         }
 
-        private void CommandShortcutMenu(CommandShortcut entry, Point at)
+        private ContextMenuStrip CommandShortcutMenu(CommandShortcut entry)
         {
             var menu = Ui.FieldMenu(false);
             menu.Name = "CommandShortcutContextMenu";
-            if (entry != null)
+            if (entry != null && entry.IsFolder)
             {
+                MenuItem(menu, "在此添加命令…", () => EditCommandShortcut(null, entry.Id));
+                MenuItem(menu, "在此新建目录…", () => EditCommandFolder(null, entry.Id));
+                MenuItem(menu, "重命名目录…", () => EditCommandFolder(entry, entry.ParentId));
+                MenuItem(menu, "导出目录…", () => ExportCommandShortcut(entry.Id, true));
+                MenuItem(menu, "删除目录…", () => ChangeCommandShortcuts(() => CommandShortcutWindow.DeleteFolder(this, commandShortcuts, entry)));
+                menu.Items.Add(new ToolStripSeparator());
+            }
+            else if (entry != null)
+            {
+                if (VisibleBatchTerminals().Length > 1 && !entry.ForAuthentication && !entry.ShellScript)
+                    MenuItem(menu, "批量执行命令…", () => ExecuteBatchCommand(entry));
                 MenuItem(menu, "编辑…", () => EditCommandShortcut(entry));
                 MenuItem(menu, "删除…", () => ChangeCommandShortcuts(() => CommandShortcutEditor.Delete(this, commandShortcuts, entry)));
                 MenuItem(menu, "导出此快捷命令…", () => ExportCommandShortcut(entry.Id), !entry.ForAuthentication);
                 menu.Items.Add(new ToolStripSeparator());
             }
+            else
+            {
+                MenuItem(menu, "新建快捷命令…", () => EditCommandShortcut(null));
+                MenuItem(menu, "新建命令目录…", () => EditCommandFolder(null, Guid.Empty));
+                menu.Items.Add(new ToolStripSeparator());
+            }
             MenuItem(menu, "快捷命令管理…", () => ShowCommandShortcuts(this));
-            // Activating a modal editor can reload the bar, so the menu uses the stable bar as owner.
-            ShowMenu(menu, shortcutBar, at);
+            return menu;
         }
 
-        private void ExportCommandShortcut(Guid id)
+        private void EditCommandFolder(CommandShortcut folder, Guid parent)
+        {
+            ChangeCommandShortcuts(() => CommandShortcutWindow.EditFolder(this, commandShortcuts, folder, parent,
+                delegate(Guid? id) { if (id.HasValue) { RefreshCommandShortcutWindows(); shortcutBar.Reveal(id.Value); } }));
+        }
+
+        private void ExportCommandShortcut(Guid id, bool folder = false)
         {
             try
             {
                 var snapshot = commandShortcuts.Exportable(new HashSet<Guid> { id });
                 if (snapshot.Length == 0) { status.Text = "快捷命令已删除或无法导出。"; return; }
-                if (CommandShortcutWindow.ExportFile(this, snapshot)) status.Text = "已导出 1 条快捷命令";
+                if (CommandShortcutWindow.ExportFile(this, snapshot, folder))
+                    status.Text = folder ? "已导出命令目录" : "已导出 1 条快捷命令";
             }
             catch (Exception error) { Warn(error.Message); }
         }
 
-        private void InsertCommandShortcut(CommandShortcut entry)
+        private void InsertCommandShortcut(CommandShortcut entry, bool focusTerminal)
         {
+            if (entry.IsFolder) return;
             if (entry.ShellScript)
             {
                 status.Text = "此快捷项使用旧版 Shell 脚本，请编辑为逐行命令或终端流程后再运行。";
@@ -132,11 +165,28 @@ namespace SuperTerm
             {
                 try
                 {
-                    status.Text = view.SubmitPassword(entry.LoadPassword()) ? "已向当前终端提交密码。" : "当前终端无法提交密码。";
+                    status.Text = view.SubmitPassword(entry.LoadPassword(), focusTerminal) ? "已向当前终端提交密码。" : "当前终端无法提交密码。";
                 }
                 catch (CryptographicException) { status.Text = "当前 Windows 账户无法读取此密码，请编辑快捷项重新保存。"; }
                 return;
             }
+            var process = target.InputProcess;
+            int revision = view.ConnectionRevision;
+            WithShortcutVariables(entry, entry.StartsAutomatically, delegate(Dictionary<string, string> variables)
+            {
+                if (!CanUseShortcutTarget(target, process, revision))
+                {
+                    status.Text = "原终端已关闭或连接已变化，请重新选择快捷命令。";
+                    return;
+                }
+                if (focusTerminal || Active != target) ActivateWorkspace(target);
+                SubmitCommandShortcut(entry, target, variables, focusTerminal);
+            });
+        }
+
+        private void WithShortcutVariables(CommandShortcut entry, bool execute, Action<Dictionary<string, string>> submit)
+        {
+            if (closing) return;
             Dictionary<string, string> variables;
             if (!CommandShortcut.TryReadVariables(entry.Variables, out variables))
             {
@@ -144,17 +194,42 @@ namespace SuperTerm
                 return;
             }
             var missing = entry.UnfilledVariables(variables);
-            if (missing.Length != 0)
+            if (missing.Length == 0)
             {
-                using (var dialog = new ShortcutVariablesWindow(missing, variables, entry.StartsAutomatically))
-                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
-                if (Active != target || !CanInsertShortcut(target)) return;
+                submit(variables);
+                return;
             }
+            if (shortcutVariablesWindow != null)
+            {
+                shortcutVariablesWindow.Activate();
+                return;
+            }
+
+            var dialog = new ShortcutVariablesWindow(missing, variables, execute);
+            shortcutVariablesWindow = dialog;
+            dialog.FormClosed += delegate
+            {
+                shortcutVariablesWindow = null;
+                if (dialog.Submitted && IsHandleCreated && !Disposing && !closing)
+                    BeginInvoke(new Action(() => { if (!closing && !IsDisposed) submit(variables); }));
+            };
+            dialog.Show(this);
+        }
+
+        private bool CanUseShortcutTarget(Workspace target, InteractiveSession process, int revision)
+        {
+            return !closing && CanInsertShortcut(target) && workspaces.ContainsKey(target.Pane) &&
+                target.InputProcess == process && target.View.ConnectionRevision == revision;
+        }
+
+        private void SubmitCommandShortcut(CommandShortcut entry, Workspace target, Dictionary<string, string> variables, bool focusTerminal)
+        {
+            var view = target.View;
             if (entry.TerminalFlow)
             {
                 try
                 {
-                    if (!view.StartTerminalFlow(ShortcutTerminalFlow.Parse(entry.Command, variables)))
+                    if (!view.StartTerminalFlow(ShortcutTerminalFlow.Parse(entry.Command, variables), focusTerminal))
                         status.Text = "请在没有输入内容的 Bash 或 sh 命令提示符处启动终端流程。";
                 }
                 catch (InvalidDataException error) { status.Text = error.Message; }
@@ -168,7 +243,7 @@ namespace SuperTerm
             }
             if (commands.Length > 1)
             {
-                if (!view.StartShortcutSequence(commands, entry.AutoExecute))
+                if (!view.StartShortcutSequence(commands, entry.AutoExecute, focusTerminal))
                     status.Text = "请在没有输入内容的命令行提示符处启动多条命令。";
                 return;
             }
@@ -186,7 +261,7 @@ namespace SuperTerm
             if (entry.AutoExecute && view.HasShortcutDraft)
             {
                 status.Text = "请先清空当前命令行，再执行快捷命令。";
-                view.Focus();
+                if (focusTerminal) view.Focus();
                 return;
             }
             bool confirmed = false;
@@ -200,7 +275,7 @@ namespace SuperTerm
                     confirmed = dialog.ShowDialog(this) == DialogResult.OK;
                 if (!confirmed || Active != target || !CanInsertShortcut(target)) return;
             }
-            if (!view.InsertCommand(command, confirmed, entry.AutoExecute))
+            if (!view.InsertCommand(command, confirmed, entry.AutoExecute, focusTerminal))
             {
                 status.Text = "当前终端无法填入命令。";
                 return;

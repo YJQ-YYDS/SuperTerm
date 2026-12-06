@@ -15,13 +15,20 @@ namespace SuperTerm
         private int flowStartColumn, flowOutputAt;
         private bool flowInteracting, flowObservedOutput;
 
+        internal bool CanStartTerminalFlow { get { return connected && TerminalPrompt.IsCleanPosixPrompt(buffer); } }
+
         public bool StartTerminalFlow(ShortcutTerminalFlow flow)
         {
-            if (!connected || !TerminalPrompt.IsCleanPosixPrompt(buffer)) return false;
+            return StartTerminalFlow(flow, true);
+        }
+
+        internal bool StartTerminalFlow(ShortcutTerminalFlow flow, bool focus)
+        {
+            if (!CanStartTerminalFlow) return false;
             string command = flow.NextCommand(null);
             if (command == null) return false;
             CancelShortcutSequence(null);
-            Focus();
+            if (focus) Focus();
             terminalFlow = flow;
             SendFlowCommand(command);
             return true;

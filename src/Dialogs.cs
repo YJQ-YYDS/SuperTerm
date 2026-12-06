@@ -31,12 +31,14 @@ namespace SuperTerm
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.CenterParent;
             ClientSize = new Size(505, 535);
-            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 13, Padding = new Padding(15, 0, 15, 12) };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 15, Padding = new Padding(15, 0, 15, 12) };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 125));
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 46));
             const int fieldHeight = 45;
             for (int row = 1; row <= 10; row++) layout.RowStyles.Add(new RowStyle(SizeType.Absolute, row == 2 ? fieldHeight + 6 : fieldHeight));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
             var caption = Caption(Text, false);
@@ -44,7 +46,7 @@ namespace SuperTerm
             layout.SetColumnSpan(caption, 2);
 
             var name = Box(Profile.Name, "会话名称");
-            var protocol = Ui.Choice("SSH", "Serial", "Telnet", "SFTP", "FTP", "SCP");
+            var protocol = Ui.Choice("SSH", "Serial", "Telnet", "SFTP", "FTP", "SCP", "RDP");
             protocol.SelectedIndex = Profile.IsSerial ? 1 : Profile.Protocol == NetworkProtocol.Ssh ? 0 : (int)Profile.Protocol + 1;
             protocol.Enabled = !duplicateSerial;
             var com = new PortField();
@@ -79,6 +81,15 @@ namespace SuperTerm
             int previousPort = SessionProfile.DefaultPort(Profile.Protocol);
             Func<NetworkProtocol> selectedProtocol = () => protocol.SelectedIndex < 2 ? NetworkProtocol.Ssh :
                 (NetworkProtocol)(protocol.SelectedIndex - 1);
+            var rdpClient = Ui.Choice("Windows 远程桌面", "SuperTerm 远程桌面");
+            rdpClient.SelectedIndex = (int)(!Profile.IsSerial && Profile.Protocol == NetworkProtocol.Rdp
+                ? Profile.RdpClient : RdpClientMode.SuperTerm);
+            rdpClient.AccessibleName = "RDP 连接窗口";
+            var closeRdpWindow = new ThemeCheck { Text = "断开并关闭窗口", Checked = !Profile.KeepRdpWindowOpenOnDisconnect,
+                Height = 30, Anchor = AnchorStyles.Left | AnchorStyles.Right };
+            Action updateRdpDisconnect = () => closeRdpWindow.Enabled = !readOnly && rdpClient.SelectedIndex == (int)RdpClientMode.SuperTerm;
+            rdpClient.SelectedIndexChanged += delegate { updateRdpDisconnect(); };
+            updateRdpDisconnect();
             var auth = Ui.Choice("密码", "私钥", SshAuthenticationDiscovery.Interactive);
             auth.SelectedIndex = Profile.KeyboardInteractive ? 2 : String.IsNullOrEmpty(Profile.KeyPath) ? 0 : 1;
             var keyRow = new PrivateKeyPicker(Profile.KeyPath);
@@ -101,6 +112,47 @@ namespace SuperTerm
 
             var skipHostKey = new ThemeCheck { Text = "跳过主机指纹确认", Checked = Profile.SkipHostKeyPrompt, Height = 30,
                 AccessibleDescription = "自动接受此会话连接时收到的服务器主机指纹" };
+            var mfaEnabled = new ThemeCheck { Text = "是否有 MFA 交互认证", Checked = Profile.MfaAccountId != Guid.Empty, Height = 30,
+                AccessibleDescription = "使用所选 MFA 账号自动填写动态验证码。首次连接时确认服务器指纹。" };
+            var mfaAccounts = Ui.Choice();
+            mfaAccounts.MaxDropDownItems = 8;
+            mfaAccounts.Margin = protocol.Margin;
+            SettingsWindow.AddRow(layout, 11, "MFA", mfaEnabled);
+            SettingsWindow.AddRow(layout, 12, "MFA 账号", mfaAccounts);
+            var mfaLabel = layout.GetControlFromPosition(0, 11);
+            var mfaAccountLabel = layout.GetControlFromPosition(0, 12);
+            Action loadMfaAccounts = delegate
+            {
+                var selectedChoice = mfaAccounts.SelectedItem as MfaChoice;
+                Guid selected = selectedChoice == null ? original.MfaAccountId : selectedChoice.Id;
+                mfaAccounts.Items.Clear();
+                try
+                {
+                    var accounts = new MfaStore(ProfileStore.DataDirectory).Load();
+                    try
+                    {
+                        foreach (var account in accounts)
+                            mfaAccounts.Items.Add(new MfaChoice(account.Id, String.IsNullOrWhiteSpace(account.Issuer)
+                                ? account.Name : account.Name + " · " + account.Issuer, true));
+                    }
+                    finally { MfaStore.Clear(accounts); }
+                    mfaAccounts.Items.Insert(0, new MfaChoice(Guid.Empty,
+                        mfaAccounts.Items.Count == 0 ? "请先添加 MFA 账号" : "请选择 MFA 账号", false));
+                }
+                catch (Exception failure)
+                {
+                    if (!MfaStore.IsReadError(failure)) throw;
+                    mfaAccounts.Items.Add(new MfaChoice(Guid.Empty, "无法读取本机 MFA 账号", false));
+                }
+                var choice = mfaAccounts.Items.Cast<MfaChoice>().FirstOrDefault(item => item.Id == selected);
+                if (choice == null && selected != Guid.Empty)
+                {
+                    choice = new MfaChoice(selected, "原账号不可用，请重新选择", false);
+                    mfaAccounts.Items.Insert(1, choice);
+                }
+                mfaAccounts.SelectedItem = choice ?? mfaAccounts.Items[0];
+            };
+            if (mfaEnabled.Checked) loadMfaAccounts();
             var anonymousFtp = new ThemeCheck { Text = "匿名登录", Checked = Profile.UsesAnonymousFtp, Height = 30,
                 Anchor = AnchorStyles.Left | AnchorStyles.Right };
             var labels = Enumerable.Range(0, 8).Select(index => Ui.Label("", Ui.Muted)).ToArray();
@@ -118,6 +170,17 @@ namespace SuperTerm
                 float protocolGap = layout.RowStyles[2].Height - rowHeight;
                 ClientSize = new Size(ClientSize.Width, (int)Math.Round((145f / fieldHeight + rows) * rowHeight + protocolGap));
             };
+            Action<bool, bool, int> showExtraOptions = (ssh, rdp, rows) =>
+            {
+                bool selectAccount = ssh && mfaEnabled.Checked;
+                mfaLabel.Visible = mfaEnabled.Visible = ssh;
+                mfaAccountLabel.Visible = mfaAccounts.Visible = selectAccount;
+                skipHostKey.Enabled = !readOnly && !selectAccount;
+                closeRdpWindow.Visible = rdp;
+                layout.RowStyles[11].Height = ssh || rdp ? layout.RowStyles[1].Height : 0;
+                layout.RowStyles[12].Height = selectAccount ? layout.RowStyles[1].Height : 0;
+                sizeForRows(rows + (ssh || rdp ? 1 : 0) + (selectAccount ? 1 : 0));
+            };
             Action showKey = delegate
             {
                 bool serial = protocol.SelectedIndex == 1;
@@ -125,38 +188,42 @@ namespace SuperTerm
                 bool ftp = transport == NetworkProtocol.Ftp;
                 bool telnet = !serial && transport == NetworkProtocol.Telnet;
                 bool anonymous = ftp && anonymousFtp.Checked;
-                bool ssh = !serial && transport != NetworkProtocol.Telnet && !ftp;
+                bool rdp = transport == NetworkProtocol.Rdp;
+                bool ssh = !serial && transport != NetworkProtocol.Telnet && !ftp && !rdp;
                 bool selected = ssh && auth.SelectedIndex == 1;
-                bool showPassword = !anonymous && (ftp || (ssh && !selected));
+                bool showPassword = !anonymous && (ftp || rdp || (ssh && !selected));
                 sshFields[2].Visible = !serial && !telnet && !anonymous;
                 labels[2].Visible = telnet || sshFields[2].Visible;
                 telnetEncoding.Visible = telnet;
                 sshFields[3].Visible = sshFields[4].Visible = labels[4].Visible = ssh;
                 anonymousFtp.Visible = ftp;
-                labels[3].Text = ftp ? "登录方式" : "认证";
-                labels[3].Visible = ssh || ftp;
+                labels[3].Text = rdp ? "连接窗口" : ftp ? "登录方式" : "认证";
+                labels[3].Visible = ssh || ftp || rdp;
                 keyRow.Visible = keyMode.Visible = labels[5].Visible = labels[6].Visible = selected;
                 keySecretField.Visible = selected && keyMode.SelectedIndex == 0;
                 passwordField.Visible = showPassword;
                 secretRow.Visible = labels[7].Visible = showPassword || (selected && keyMode.SelectedIndex == 0);
                 labels[7].Text = showPassword ? password.AccessibleName : keySecret.AccessibleName;
-                int visibleRows = telnet ? 5 : ftp ? 6 :
+                int visibleRows = telnet ? 5 : ftp || rdp ? 6 :
                     selected ? (keyMode.SelectedIndex == 0 ? 10 : 9) : 7;
                 float rowHeight = layout.RowStyles[1].Height;
                 for (int row = 3; row <= 10; row++)
                     layout.RowStyles[row].Height = row <= visibleRows && !(anonymous && row == 5) ? rowHeight : 0;
                 if (showPassword) layout.RowStyles[10].Height = rowHeight;
                 int rows = visibleRows + (showPassword ? 1 : 0) - (anonymous ? 1 : 0);
-                sizeForRows(rows);
+                showExtraOptions(ssh, rdp, rows);
             };
             Action update = delegate
             {
                 foreach (Control control in sshFields) layout.Controls.Remove(control);
                 foreach (Control control in serialFields) layout.Controls.Remove(control);
                 layout.Controls.Remove(anonymousFtp);
+                layout.Controls.Remove(rdpClient);
+                layout.Controls.Remove(closeRdpWindow);
                 layout.Controls.Remove(telnetEncoding);
                 bool serial = protocol.SelectedIndex == 1;
                 bool ftp = selectedProtocol() == NetworkProtocol.Ftp;
+                bool rdp = selectedProtocol() == NetworkProtocol.Rdp;
                 bool telnet = !serial && selectedProtocol() == NetworkProtocol.Telnet;
                 string[] titles = serial ? new[] { "COM 端口", "波特率", "高级" } :
                     new[] { "主机", "端口", "用户名", "认证", "主机指纹", "私钥", "口令设置", "私钥口令（可留空）" };
@@ -165,7 +232,7 @@ namespace SuperTerm
                 for (int index = 0; index < fields.Length; index++)
                 {
                     labels[index].Text = telnet && index == 2 ? "编码" : titles[index];
-                    Control field = ftp && index == 3 ? anonymousFtp : fields[index];
+                    Control field = index == 3 && rdp ? rdpClient : index == 3 && ftp ? anonymousFtp : fields[index];
                     field.Anchor = AnchorStyles.Left | AnchorStyles.Right;
                     field.Margin = protocol.Margin;
                     layout.Controls.Add(field, 1, index + 3);
@@ -181,9 +248,13 @@ namespace SuperTerm
                     anonymousFtp.Visible = false;
                     float rowHeight = layout.RowStyles[1].Height;
                     for (int row = 3; row <= 10; row++) layout.RowStyles[row].Height = row <= 5 ? rowHeight : 0;
-                    sizeForRows(5);
+                    showExtraOptions(false, false, 5);
                 }
-                else showKey();
+                else
+                {
+                    if (rdp) layout.Controls.Add(closeRdpWindow, 1, 11);
+                    showKey();
+                }
             };
             protocol.SelectedIndexChanged += delegate
             {
@@ -196,9 +267,14 @@ namespace SuperTerm
             auth.SelectedIndexChanged += delegate { if (protocol.SelectedIndex != 1) showKey(); };
             keyMode.SelectedIndexChanged += delegate { if (protocol.SelectedIndex != 1) showKey(); };
             anonymousFtp.CheckedChanged += delegate { if (selectedProtocol() == NetworkProtocol.Ftp) showKey(); };
+            mfaEnabled.CheckedChanged += delegate
+            {
+                if (mfaEnabled.Checked) loadMfaAccounts();
+                if (protocol.SelectedIndex != 1) showKey();
+            };
             update();
             var error = Ui.Label("", Ui.Red);
-            layout.Controls.Add(error, 0, 11);
+            layout.Controls.Add(error, 0, 13);
             layout.SetColumnSpan(error, 2);
             var actions = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, WrapContents = false };
             var okay = Ui.Button(duplicateSerial ? "连接" : "保存", ButtonKind.Primary);
@@ -212,11 +288,15 @@ namespace SuperTerm
                     Profile.Name = name.Text.Trim();
                     Profile.IsSerial = protocol.SelectedIndex == 1;
                     Profile.Protocol = selectedProtocol();
+                    Profile.RdpClient = !Profile.IsSerial && Profile.Protocol == NetworkProtocol.Rdp
+                        ? (RdpClientMode)rdpClient.SelectedIndex : RdpClientMode.Windows;
+                    Profile.KeepRdpWindowOpenOnDisconnect = !Profile.IsSerial && Profile.Protocol == NetworkProtocol.Rdp && !closeRdpWindow.Checked;
                     Profile.TelnetEncodingName = !Profile.IsSerial && Profile.Protocol == NetworkProtocol.Telnet &&
                         telnetEncoding.SelectedIndex == 1 ? "GB18030" : null;
                     Profile.FtpAnonymous = !Profile.IsSerial && Profile.Protocol == NetworkProtocol.Ftp && anonymousFtp.Checked;
                     Profile.SkipHostKeyPrompt = !Profile.IsSerial && Profile.UsesSsh && skipHostKey.Checked;
                     Profile.KeyboardInteractive = !Profile.IsSerial && Profile.UsesSsh && auth.SelectedIndex == 2;
+                    Profile.ClearMfaBinding();
                     if (Profile.IsSerial)
                     {
                         Profile.KeyPath = "";
@@ -238,10 +318,22 @@ namespace SuperTerm
                         Profile.User = user.Text.Trim();
                         if (!Int32.TryParse(port.Text, out Profile.Port))
                             throw new InvalidDataException("请输入有效的端口。");
+                        if (Profile.UsesSsh && mfaEnabled.Checked)
+                        {
+                            var choice = mfaAccounts.SelectedItem as MfaChoice;
+                            bool sameBinding = choice != null && choice.Id != Guid.Empty && choice.Id == original.MfaAccountId &&
+                                String.Equals(Profile.Host, original.Host, StringComparison.OrdinalIgnoreCase) &&
+                                Profile.Port == original.Port && Profile.User == original.User;
+                            if (choice == null || (!choice.Available && !sameBinding))
+                                throw new InvalidDataException("请先添加并选择一个 MFA 账号。");
+                            Profile.MfaAccountId = choice.Id;
+                            if (sameBinding) Profile.MfaHostFingerprint = original.MfaHostFingerprint;
+                        }
                         bool usesKey = Profile.UsesSsh && auth.SelectedIndex == 1;
                         Profile.KeyPath = usesKey ? keyRow.Value : "";
                         Profile.KeyWithoutPassphrase = usesKey && keyMode.SelectedIndex == 1;
                         Profile.SaveKeyPassphrase(usesKey && !Profile.KeyWithoutPassphrase ? keySecret.Text : "");
+                        Profile.ValidateRdpPassword(password.Text);
                         Profile.SavePassword(Profile.CanSavePassword ? password.Text : "");
                         if (usesKey && Profile.KeyPath.Length == 0)
                             throw new InvalidDataException("请选择私钥文件。");
@@ -264,12 +356,21 @@ namespace SuperTerm
                 }
                 okay.Visible = false;
             }
-            layout.Controls.Add(actions, 0, 12);
+            layout.Controls.Add(actions, 0, 14);
             layout.SetColumnSpan(actions, 2);
             Controls.Add(layout);
             AcceptButton = readOnly ? cancel : okay;
             CancelButton = cancel;
             if (!readOnly) baud.Submitted += delegate { okay.PerformClick(); };
+        }
+
+        private sealed class MfaChoice
+        {
+            public readonly Guid Id;
+            public readonly bool Available;
+            private readonly string name;
+            public MfaChoice(Guid id, string name, bool available) { Id = id; this.name = name; Available = available; }
+            public override string ToString() { return name; }
         }
 
         private static TextBox Box(string text, string name)
@@ -373,6 +474,7 @@ namespace SuperTerm
                 {
                     Profile.User = user.Text.Trim();
                     if (Profile.User.Length == 0) throw new InvalidDataException("请输入用户名。");
+                    if (Profile.User != profile.User) Profile.ClearMfaBinding();
                     Profile.KeyPath = usesKey() ? keyRow.Value : "";
                     Profile.KeyboardInteractive = interactive();
                     Profile.KeyWithoutPassphrase = false;

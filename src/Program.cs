@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -22,8 +23,14 @@ namespace SuperTerm
     internal static class Program
     {
         public const string DisplayName = "SuperTerm";
-        public const string Version = "1.4.33";
+        public const string Version = "1.4.66";
+        internal const string ExportTimestampFormat = "yyyy-MM-dd_HH-mm-ss";
         public static readonly bool IsAdministrator = HasAdministratorToken();
+
+        internal static string ExportTimestamp()
+        {
+            return DateTime.Now.ToString(ExportTimestampFormat, CultureInfo.InvariantCulture);
+        }
 
         private static bool HasAdministratorToken()
         {
@@ -84,8 +91,24 @@ namespace SuperTerm
     internal sealed class TerminalApplication : ApplicationContext
     {
         private int windowCount;
+        private readonly Timer systemTheme = new Timer { Interval = 1200 };
 
-        public TerminalApplication(string startupNotice) { OpenWindow(startupNotice); }
+        public TerminalApplication(string startupNotice)
+        {
+            Ui.ApplyWindowTheme(AppPreferences.Load().Theme);
+            systemTheme.Tick += delegate
+            {
+                if (Ui.ThemeChoice == WindowTheme.System) Ui.ApplyWindowTheme(WindowTheme.System);
+            };
+            systemTheme.Start();
+            OpenWindow(startupNotice);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) systemTheme.Dispose();
+            base.Dispose(disposing);
+        }
 
         private void OpenWindow(string startupNotice = null)
         {
@@ -105,11 +128,14 @@ namespace SuperTerm
     {
         private readonly SessionTabs tabs = new SessionTabs();
         private readonly CommandTextBox quick = new CommandTextBox { Dock = DockStyle.Fill, BorderStyle = BorderStyle.None };
+        private readonly ThemeCombo quickProtocol = Ui.Choice("SSH", "Telnet", "SFTP", "FTP", "SCP", "RDP", "自定义");
         private readonly ToolTip hints = new ToolTip();
         private readonly ProfileStore authHistory = new ProfileStore(ProfileStore.DataDirectory, "ssh-auth-history.json");
         private readonly Dictionary<Panel, Workspace> workspaces = new Dictionary<Panel, Workspace>();
         private readonly Timer update = new Timer { Interval = 25 };
         private readonly ThemeButton files = Ui.Button("文件传输", ButtonKind.Quiet, Glyph.FileTransfer);
+        private readonly ThemeButton recordTerminal = Ui.Button("", ButtonKind.Quiet, Glyph.Record);
+        private readonly ThemeButton exportTerminal = Ui.Button("", ButtonKind.Quiet, Glyph.TextExport);
         private readonly ThemeButton saveHere = Ui.Button("保存当前会话", ButtonKind.Quiet, Glyph.Save);
         private readonly ThemeButton toggleSessions = Ui.Button("", ButtonKind.Caption, Glyph.TriangleLeft);
         private readonly ThemeButton cancelArrangement = Ui.Button("取消排列", ButtonKind.Secondary);
@@ -117,7 +143,7 @@ namespace SuperTerm
         private readonly ThemeButton cancelConnection = Ui.Button("取消连接", ButtonKind.Secondary);
         private readonly Label connection = Ui.Label("", Ui.Muted);
         private Action<bool> setSidebarCollapsed;
-        private Action<bool> setOpenConsoleHidden;
+        private Action<bool> setOpenConsoleHidden, setQuickCommandHidden;
         private Action<bool> setMfaHidden;
         private Action updateQuickHintVisibility;
         private Task<Dictionary<LocalTerminal, LocalShell>> localShellScan;
@@ -168,10 +194,12 @@ namespace SuperTerm
             layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 33));
             layout.Controls.Add(Caption(Text, true, ShowPreferences), 0, 0);
-            var command = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 5, RowCount = 1,
-                Margin = Padding.Empty, Padding = new Padding(10, 3, 10, 3), BackColor = Ui.Shell };
+            var command = new ThemeChromeTable { Dock = DockStyle.Fill, ColumnCount = 6, RowCount = 1,
+                Margin = Padding.Empty, Padding = new Padding(10, 3, 10, 3), BackColor = Ui.Shell, BufferChildWindows = true };
             command.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             command.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var protocolColumn = new ColumnStyle(SizeType.Absolute, 96);
+            command.ColumnStyles.Add(protocolColumn);
             command.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             var executeColumn = new ColumnStyle(SizeType.Absolute, 105);
             command.ColumnStyles.Add(executeColumn);
@@ -181,18 +209,26 @@ namespace SuperTerm
             command.ColumnStyles.Add(consoleColumn);
             command.ColumnStyles.Add(administratorColumn);
             var label = Ui.Label("快速命令", Ui.Ink);
+            label.BackColor = Color.Transparent;
             label.Font = new Font(Font, FontStyle.Bold);
             label.Margin = new Padding(3, 0, 10, 0);
             label.Anchor = AnchorStyles.Left;
             quick.AccessibleName = "快速命令";
-            quick.AccessibleDescription = "例如 ssh root@192.168.1.1 22、sftp root@192.168.1.1，或者 ping 127.0.0.1";
+            quick.AccessibleDescription = "输入所选协议的参数，或切换到自定义输入完整命令。";
+            quickProtocol.AccessibleName = "快速命令协议";
+            quickProtocol.Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right;
+            quickProtocol.Margin = new Padding(0, 0, 4, 0);
+            quickProtocol.SelectedIndex = 0;
             quick.KeyDown += delegate(object sender, KeyEventArgs e)
             {
                 if (e.KeyCode == Keys.Enter) { e.SuppressKeyPress = true; Dispatch(); }
             };
             command.Controls.Add(label, 0, 0);
-            var commandField = new ThemeFrame { Dock = DockStyle.Fill, Padding = new Padding(9, 4, 9, 4),
-                Margin = new Padding(3, 2, 4, 2), Outline = ColorTranslator.FromHtml("#859AB4"), HighlightFocus = true };
+            command.Controls.Add(quickProtocol, 1, 0);
+            var commandField = new ThemeFrame { Anchor = AnchorStyles.Top | AnchorStyles.Left | AnchorStyles.Right,
+                Height = quickProtocol.Height, Padding = new Padding(9, 0, 9, 0),
+                Margin = new Padding(3, 0, 4, 0), RoundedOutline = true, HighlightFocus = true };
+            quick.Dock = DockStyle.None;
             quick.ForeColor = Ui.Ink;
             quick.Font = new Font(Font.FontFamily, 10.5F);
             var commandHint = Ui.Label("", Ui.Muted);
@@ -204,11 +240,22 @@ namespace SuperTerm
             commandHint.Click += delegate { quick.Focus(); };
             commandField.Controls.Add(quick);
             commandField.Controls.Add(commandHint);
+            commandField.Layout += delegate
+            {
+                var fieldBounds = commandField.DisplayRectangle;
+                int hintWidth = commandHint.Visible ? commandHint.Width : 0;
+                int height = quick.PreferredHeight;
+                quick.SetBounds(fieldBounds.Left, fieldBounds.Top + (fieldBounds.Height - height) / 2,
+                    Math.Max(1, fieldBounds.Width - hintWidth), height);
+            };
             updateQuickHintVisibility = delegate
             {
                 commandField.Invalidate();
-                quick.SetPlaceholder(commandHintsEnabled ? QuickCommandHint.Placeholder : "");
-                string example = commandHintsEnabled && quick.Focused ? QuickCommandHint.ForInput(quick.Text) : "";
+                string placeholder = quickProtocol.SelectedIndex == quickProtocol.Items.Count - 1 ? QuickCommandHint.Placeholder :
+                    quickProtocol.SelectedIndex == 1 ? "主机地址 [端口号]" : "用户名@主机地址 [端口号]";
+                quick.SetPlaceholder(commandHintsEnabled ? placeholder : "");
+                string example = commandHintsEnabled && quick.Focused && quick.Text.Length != 0 ?
+                    QuickCommandHint.ForInput(QuickCommandInput(quick.Text)) : "";
                 commandHint.Text = example;
                 commandHint.Visible = example.Length != 0;
                 if (commandHint.Visible)
@@ -217,44 +264,61 @@ namespace SuperTerm
             quick.GotFocus += delegate { updateQuickHintVisibility(); };
             quick.LostFocus += delegate { updateQuickHintVisibility(); };
             quick.TextChanged += delegate { updateQuickHintVisibility(); };
+            quickProtocol.SelectedIndexChanged += delegate { updateQuickHintVisibility(); };
             commandField.SizeChanged += delegate { updateQuickHintVisibility(); };
             updateQuickHintVisibility();
-            command.Controls.Add(commandField, 1, 0);
+            command.Controls.Add(commandField, 2, 0);
             var execute = Button("执行", ButtonKind.Primary, Dispatch);
-            command.Controls.Add(execute, 2, 0);
+            command.Controls.Add(execute, 3, 0);
             var console = Button("打开 Console", ButtonKind.Secondary, delegate { OpenSerial(null); });
-            command.Controls.Add(console, 3, 0);
+            command.Controls.Add(console, 4, 0);
             var administrator = Button("管理员终端", ButtonKind.Secondary, OpenAdministratorTerminal, Glyph.Shield);
             hints.SetToolTip(administrator, Program.IsAdministrator ? "新建管理员本地终端" : "通过 Windows UAC 打开管理员本地终端");
-            command.Controls.Add(administrator, 4, 0);
+            command.Controls.Add(administrator, 5, 0);
             bool consoleHidden = preferences.HideOpenConsoleButton;
+            bool quickCommandHidden = preferences.HideQuickCommandBar;
             Action fitCommand = delegate
             {
                 command.SuspendLayout();
                 try
                 {
-                    if (!command.IsHandleCreated) { consoleColumn.Width = consoleHidden ? 0 : consoleWidth; return; }
+                    if (quickCommandHidden) { layout.RowStyles[1].Height = 0; return; }
+                    if (!command.IsHandleCreated)
+                    {
+                        consoleColumn.Width = consoleHidden ? 0 : consoleWidth;
+                        layout.RowStyles[1].Height = quickCommandRowHeight;
+                        return;
+                    }
                     using (var graphics = command.CreateGraphics())
                     {
                         float scale = graphics.DpiX / 96F;
+                        protocolColumn.Width = (int)Math.Ceiling(96 * scale);
                         executeColumn.Width = Math.Max((int)(105 * scale), execute.ContentSize(graphics).Width + execute.Margin.Horizontal);
                         administratorColumn.Width = Math.Max((int)(administratorWidth * scale), administrator.ContentSize(graphics).Width + administrator.Margin.Horizontal);
                         consoleColumn.Width = consoleHidden ? 0 : Math.Max((int)(consoleWidth * scale), console.ContentSize(graphics).Width + console.Margin.Horizontal);
-                        int inputHeight = quick.PreferredHeight + commandField.Padding.Vertical + commandField.Margin.Vertical;
+                        commandField.Height = quickProtocol.Height;
                         int buttonHeight = execute.ContentSize(graphics).Height + execute.Margin.Vertical;
-                        layout.RowStyles[1].Height = Math.Max((int)Math.Round(quickCommandRowHeight * scale),
-                            Math.Max(inputHeight, buttonHeight) + command.Padding.Vertical);
+                        int verticalMargin = (int)Math.Round(3 * scale);
+                        int controlHeight = Math.Max(buttonHeight, quickProtocol.Height);
+                        int rowHeight = Math.Max((int)Math.Round(quickCommandRowHeight * scale), controlHeight + 2 * verticalMargin);
+                        int top = (rowHeight - controlHeight) / 2;
+                        command.Padding = new Padding(command.Padding.Left, top, command.Padding.Right, rowHeight - controlHeight - top);
+                        layout.RowStyles[1].Height = rowHeight;
                     }
                 }
                 finally { command.ResumeLayout(true); }
             };
             setOpenConsoleHidden = hidden => { consoleHidden = hidden; console.Visible = !hidden; fitCommand(); };
+            setQuickCommandHidden = hidden => { quickCommandHidden = hidden; command.Visible = !hidden; fitCommand(); };
             command.HandleCreated += delegate { fitCommand(); };
             command.FontChanged += delegate { fitCommand(); };
-            setOpenConsoleHidden(preferences.HideOpenConsoleButton);
+            quickProtocol.SizeChanged += delegate { fitCommand(); };
             layout.Controls.Add(command, 0, 1);
+            setOpenConsoleHidden(preferences.HideOpenConsoleButton);
+            setQuickCommandHidden(preferences.HideQuickCommandBar);
             var split = new SplitContainer { Dock = DockStyle.Fill, FixedPanel = FixedPanel.Panel1, SplitterWidth = 5, Margin = Padding.Empty };
-            var side = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4, Padding = new Padding(10, 0, 1, 0) };
+            var side = new ThemeChromeTable { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4,
+                Padding = new Padding(10, 0, 1, 0), BufferChildWindows = true, UseGlassTint = false };
             side.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
             side.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             side.RowStyles.Add(new RowStyle(SizeType.Absolute, 36));
@@ -285,6 +349,7 @@ namespace SuperTerm
             area.RowStyles.Add(new RowStyle(SizeType.Absolute, 38));
             area.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             files.Click += delegate { OpenFiles(Active); };
+            BindTerminalCapture();
             saveHere.Click += delegate { SaveWorkspaceAs(Active); };
             Action updateSidebarToggle = delegate
             {
@@ -318,39 +383,41 @@ namespace SuperTerm
             toggleSessions.Size = new Size(26, 30);
             toggleSessions.Margin = new Padding(0, 3, 6, 3);
             actions.Controls.Add(toggleSessions);
-            foreach (var action in new[] { recent, saveHere, files, cancelArrangement, newWindow })
+            foreach (var action in new[] { recent, saveHere, files, recordTerminal, exportTerminal, cancelArrangement, newWindow })
             {
                 int textWidth = TextRenderer.MeasureText(action.Text, Font, new Size(32768, 32768),
                     Ui.TextFlags & ~TextFormatFlags.EndEllipsis).Width;
-                action.Size = new Size(textWidth + 39, 30);
+                action.Size = new Size(action.Text.Length == 0 ? 32 : textWidth + 39, 30);
                 action.Margin = new Padding(0, 3, 5, 3);
-                if (action != newWindow) actions.Controls.Add(action);
+                if (action != newWindow && action != recordTerminal && action != exportTerminal) actions.Controls.Add(action);
             }
             ApplyRecentConnectionCount(preferences.RecentConnectionCount);
             var actionBar = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
-            var rightActions = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, Width = newWindow.Width + mfa.Width + 4 };
-            mfa.Location = new Point(0, 3);
-            newWindow.Location = new Point(mfa.Width + 4, 3);
-            newWindow.Anchor = AnchorStyles.Top | AnchorStyles.Right;
-            rightActions.Controls.Add(newWindow);
-            rightActions.Controls.Add(mfa);
-            setMfaHidden = hidden =>
+            var rightActions = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty };
+            var rightButtons = new[] { recordTerminal, exportTerminal, mfa, newWindow };
+            rightActions.Controls.AddRange(rightButtons);
+            terminalDropUploadEnabled = preferences.TerminalDropUpload;
+            bool mfaHidden = preferences.HideMfaButton;
+            mfa.Visible = !mfaHidden;
+            Func<int, int> placeRightButtons = gap =>
             {
-                mfa.Visible = !hidden;
-                rightActions.Width = newWindow.Width + (hidden ? 0 : mfa.Width + Math.Max(4, mfa.Height * 4 / 30));
-                if (hidden)
-                    foreach (var popup in OwnedForms.OfType<MfaWindow>().ToArray()) popup.Close();
+                int left = 0;
+                foreach (var button in rightButtons)
+                {
+                    if (button == mfa && mfaHidden) continue;
+                    button.Location = new Point(left, gap);
+                    left += button.Width + gap;
+                }
+                return left - gap;
             };
-            setMfaHidden(preferences.HideMfaButton);
             var actionLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
             actionLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            var sideActionsWidth = new ColumnStyle(SizeType.Absolute, rightActions.Width);
+            var sideActionsWidth = new ColumnStyle(SizeType.Absolute, placeRightButtons(4));
             actionLayout.ColumnStyles.Add(sideActionsWidth);
             actionLayout.Controls.Add(actions, 0, 0);
             actionLayout.Controls.Add(rightActions, 1, 0);
             actionBar.Controls.Add(actionLayout);
             bool fittingActions = false;
-            bool mfaHidden = preferences.HideMfaButton;
             Action fitActions = delegate
             {
                 if (fittingActions || !actionBar.IsHandleCreated || actionBar.Width < 1) return;
@@ -361,35 +428,42 @@ namespace SuperTerm
                     {
                         float scale = graphics.DpiX / 96F;
                         int gap = Math.Max(4, (int)Math.Round(4 * scale));
-                        foreach (var button in new[] { toggleSessions, recent, saveHere, files, cancelArrangement, mfa, newWindow })
+                        foreach (var button in new[] { toggleSessions, recent, saveHere, files, recordTerminal, exportTerminal, cancelArrangement, mfa, newWindow })
                         {
                             var size = button.ContentSize(graphics);
                             button.Size = new Size(size.Width + gap, Math.Max((int)Math.Round(30 * scale), size.Height));
                         }
-                        int rightWidth = newWindow.Width + (mfaHidden ? 0 : mfa.Width + gap);
+                        int rightWidth = placeRightButtons(gap);
                         sideActionsWidth.Width = rightWidth;
-                        mfa.Location = new Point(0, gap);
-                        newWindow.Location = new Point(mfaHidden ? 0 : mfa.Width + gap, gap);
                         int preferred = actions.GetPreferredSize(new Size(Math.Max(1, actionBar.Width - rightWidth), 0)).Height;
                         area.RowStyles[0].Height = Math.Max(preferred, newWindow.Height + 2 * gap);
                     }
                 }
                 finally { fittingActions = false; }
             };
-            var updateMfa = setMfaHidden;
-            setMfaHidden = hidden => { mfaHidden = hidden; updateMfa(hidden); fitActions(); };
+            setMfaHidden = hidden =>
+            {
+                mfaHidden = hidden;
+                mfa.Visible = !hidden;
+                if (hidden)
+                    foreach (var popup in OwnedForms.OfType<MfaWindow>().ToArray()) popup.Close();
+                fitActions();
+            };
             actionBar.HandleCreated += delegate { fitActions(); };
             actionBar.SizeChanged += delegate { fitActions(); };
             actionBar.FontChanged += delegate { fitActions(); };
             foreach (var button in new[] { recent, saveHere, files, cancelArrangement }) button.VisibleChanged += delegate { fitActions(); };
             area.Controls.Add(actionBar, 0, 0);
             area.Controls.Add(tabs, 0, 1);
+            tabs.LocationChanged += QueueTerminalBackdropUpdate;
+            tabs.SizeChanged += QueueTerminalBackdropUpdate;
             shortcutRow = new RowStyle(SizeType.Absolute, 0);
             area.RowStyles.Add(shortcutRow);
             area.Controls.Add(BuildCommandShortcutBar(), 0, 2);
             split.Panel2.Controls.Add(area);
             layout.Controls.Add(split, 0, 2);
-            var footer = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1, Padding = new Padding(12, 0, 0, 0) };
+            var footer = new ThemeChromeTable { Dock = DockStyle.Fill, ColumnCount = 4, RowCount = 1,
+                Padding = new Padding(12, 0, 0, 0), ReverseGlass = true };
             footer.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 63));
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 37));
@@ -397,6 +471,7 @@ namespace SuperTerm
             footer.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 35));
             foreach (var labelControl in new[] { connection, status })
             {
+                labelControl.BackColor = Color.Transparent;
                 labelControl.AutoSize = false;
                 labelControl.AutoEllipsis = true;
                 labelControl.Dock = DockStyle.Fill;
@@ -405,6 +480,9 @@ namespace SuperTerm
             status.TextAlign = ContentAlignment.MiddleRight;
             footer.Controls.Add(connection, 0, 0);
             footer.Controls.Add(status, 1, 0);
+            BindResizeEdge(footer);
+            BindResizeEdge(connection);
+            BindResizeEdge(status);
             cancelConnection.Size = new Size(84, 25);
             cancelConnection.Anchor = AnchorStyles.Right;
             cancelConnection.Visible = false;
@@ -457,7 +535,19 @@ namespace SuperTerm
 
         private void Dispatch()
         {
-            if (DispatchCommand(Active, quick.Text)) quick.Clear();
+            if (DispatchCommand(Active, QuickCommandInput(quick.Text))) quick.Clear();
+        }
+
+        private string QuickCommandInput(string input)
+        {
+            if (String.IsNullOrWhiteSpace(input) || quickProtocol.SelectedIndex < 0 || quickProtocol.SelectedIndex == quickProtocol.Items.Count - 1)
+                return input;
+            string word = QuickCommandHint.CommandWord(input);
+            NetworkProtocol transfer;
+            if (word.Equals("ssh", StringComparison.OrdinalIgnoreCase) ||
+                word.Equals("telnet", StringComparison.OrdinalIgnoreCase) || word.Equals("rdp", StringComparison.OrdinalIgnoreCase) ||
+                SessionProfile.TryGetFileTransferProtocol(word, out transfer)) return input;
+            return quickProtocol.Text.ToLowerInvariant() + " " + input.TrimStart();
         }
 
         private bool DispatchCommand(Workspace target, string input)
@@ -468,6 +558,8 @@ namespace SuperTerm
             {
                 string word = QuickCommandHint.CommandWord(command);
                 bool ssh = word.Equals("ssh", StringComparison.OrdinalIgnoreCase);
+                if (word.Equals("rdp", StringComparison.OrdinalIgnoreCase))
+                    return OpenProfile(SessionProfile.ParseRdp(command));
                 NetworkProtocol transfer;
                 if (SessionProfile.TryGetFileTransferProtocol(word, out transfer))
                     return OpenProfile(SessionProfile.ParseFileTransfer(command, transfer));
@@ -508,6 +600,24 @@ namespace SuperTerm
             if (profile.IsSerial) { OpenSerial(profile); return true; }
             try
             {
+                if (profile.Protocol == NetworkProtocol.Rdp)
+                {
+                    if (profile.RdpClient == RdpClientMode.SuperTerm)
+                    {
+                        profile.Validate();
+                        profile.ValidateRdpPassword(profile.LoadPassword());
+                        var desktop = new RemoteDesktopWindow(profile, () => RecordRecentConnection(profile, true));
+                        try { desktop.Show(this); }
+                        catch { desktop.Dispose(); throw; }
+                    }
+                    else
+                    {
+                        WindowsRemoteDesktop.Open(profile);
+                        RecordRecentConnection(profile);
+                        status.Text = "已发起 Windows 远程桌面 · " + SshEndpoint(profile);
+                    }
+                    return true;
+                }
                 if (profile.Protocol == NetworkProtocol.Telnet)
                 {
                     profile.Validate();
@@ -522,7 +632,7 @@ namespace SuperTerm
                 if (!String.IsNullOrEmpty(profile.User) && profile.CanSavePassword)
                 {
                     string savedPassword = profile.LoadPassword();
-                    if (savedPassword.Length != 0 || profile.KeyboardInteractive)
+                    if (savedPassword.Length != 0 || profile.KeyboardInteractive || profile.MfaAccountId != Guid.Empty)
                     {
                         StartRemote(profile, savedPassword, null, filesOnly);
                         return true;
@@ -633,7 +743,7 @@ namespace SuperTerm
                 Invoke(new Action(delegate
                 {
                     if (closing || cancellationToken.IsCancellationRequested) { result.TrySetResult(false); return; }
-                    var dialog = new SshChallengeDialog(SshEndpoint(profile), challenge, cancellationToken);
+                    var dialog = new SshChallengeDialog(SshEndpoint(profile), challenge, cancellationToken, profile.MfaPromptNotice);
                     var area = Screen.FromControl(this).WorkingArea;
                     var ownerBounds = Bounds;
                     dialog.StartPosition = FormStartPosition.Manual;
@@ -712,6 +822,8 @@ namespace SuperTerm
                 LocalShell shell = value;
                 MenuItem(menu, LocalTerminal.ShellName(shell), () => openInGroup(() => OpenLocalShell(shell)));
             }
+            menu.Items.Add(new ToolStripSeparator());
+            MenuItem(menu, "打开管理员终端", () => openInGroup(OpenAdministratorTerminal));
             ShowMenu(menu, source, at);
         }
 
@@ -794,7 +906,7 @@ namespace SuperTerm
                     workspace.Process.Send(value);
             };
             view.GridChanged += delegate(Size size) { workspace.InputProcess.Resize(size); };
-            BindLocalFileDrop(workspace);
+            BindTerminalFileDrop(workspace);
             var panel = new Panel { Dock = DockStyle.Fill, BackColor = Ui.Shell };
             panel.Controls.Add(view);
             workspace.Toolbar = new TerminalToolbar(view, workspace.Local ? new Action(() => InterruptCommand(workspace)) : null);
@@ -818,21 +930,32 @@ namespace SuperTerm
             return workspace;
         }
 
-        private void BindLocalFileDrop(Workspace workspace)
+        private bool terminalDropUploadEnabled;
+
+        private void BindTerminalFileDrop(Workspace workspace)
         {
+            workspace.View.AllowDrop = true;
             DragEventHandler preview = delegate(object sender, DragEventArgs e)
             {
                 if (e.Data == null || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
-                e.Effect = CanDropLocalFiles(workspace, e) ? DragDropEffects.Copy : DragDropEffects.None;
+                if (CanDropLocalFiles(workspace, e) || CanDropUpload(workspace, e))
+                    e.Effect = DragDropEffects.Copy;
+                else e.Effect = DragDropEffects.None;
             };
             workspace.View.DragEnter += preview;
             workspace.View.DragOver += preview;
             workspace.View.DragDrop += delegate(object sender, DragEventArgs e)
             {
-                if (e.Data == null || !e.Data.GetDataPresent(DataFormats.FileDrop) || !CanDropLocalFiles(workspace, e))
-                    return;
+                if (e.Data == null || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+                bool local = CanDropLocalFiles(workspace, e);
+                if (!local && !CanDropUpload(workspace, e)) return;
                 var paths = e.Data.GetData(DataFormats.FileDrop) as string[];
                 if (paths == null || paths.Length == 0) return;
+                if (!local)
+                {
+                    OpenTerminalDropUpload(workspace, paths);
+                    return;
+                }
                 if (paths.Any(path => String.IsNullOrEmpty(path) || path.Any(Char.IsControl) ||
                     path.IndexOfAny(new[] { '"', '%' }) >= 0))
                 {
@@ -890,6 +1013,11 @@ namespace SuperTerm
             workspace.Pane.Enter += delegate { ActivateWorkspace(workspace); };
             if (workspace.View != null)
             {
+                workspace.View.VisibleChanged += QueueTerminalBackdropUpdate;
+                workspace.View.SizeChanged += QueueTerminalBackdropUpdate;
+                workspace.View.LocationChanged += QueueTerminalBackdropUpdate;
+                workspace.View.BackColorChanged += QueueTerminalBackdropUpdate;
+                workspace.Pane.LocationChanged += QueueTerminalBackdropUpdate;
                 workspace.View.ShortcutStatus += message => { if (Active == workspace) status.Text = message; };
                 AddTerminalArrangementMenu(workspace);
                 tabs.BindTerminalDropTarget(workspace.View, workspace.Page);
@@ -1000,7 +1128,7 @@ namespace SuperTerm
                         var output = workspace.Process.TakeOutput();
                         if (output.Length != 0)
                         {
-                            if (workspace.JumpTarget != null) CheckJumpOutput(workspace, output);
+                            if (ssh != null) CheckJumpOutput(workspace, output);
                             workspace.View.Feed(output);
                         }
                     }
@@ -1104,6 +1232,7 @@ namespace SuperTerm
             workspace.Ended = true;
             workspace.JumpTarget = null;
             workspace.JumpOutputTail = null;
+            workspace.JumpServer = null;
             workspace.ManualReconnectAttempt = false;
             workspace.ConnectionError = error;
             workspace.View.SetConnection(false, "\r", false, false);
@@ -1196,10 +1325,12 @@ namespace SuperTerm
 
         private void UpdateActions()
         {
+            QueueTerminalBackdropUpdate(this, EventArgs.Empty);
             var active = Active;
             UpdateCommandShortcutVisibility(active);
             cancelArrangement.Visible = tabs.Arrangement != PaneArrangement.Single;
             files.Enabled = CanOpenFiles(active);
+            UpdateCaptureButton();
             saveHere.Enabled = CanSaveWorkspace(active);
             bool busy = active != null && active.TabState == SessionTabState.Busy;
             cancelConnection.Visible = busy && !active.Closing && !active.Local && active.Serial == null;
@@ -1218,6 +1349,12 @@ namespace SuperTerm
 
         protected override bool ProcessCmdKey(ref Message message, Keys keyData)
         {
+            if ((keyData & Keys.Modifiers) == Keys.Alt)
+            {
+                var key = keyData & Keys.KeyCode;
+                if (key == Keys.D0 && tabs.ShowTabSwitcher(this)) return true;
+                if (key >= Keys.D1 && key <= Keys.D9 && tabs.SelectNumber(key - Keys.D0)) return true;
+            }
             if (keyData == (Keys.Control | Keys.Tab) || keyData == (Keys.Control | Keys.PageDown))
                 return tabs.SelectRelative(1) || base.ProcessCmdKey(ref message, keyData);
             if (keyData == (Keys.Control | Keys.Shift | Keys.Tab) || keyData == (Keys.Control | Keys.PageUp))
@@ -1228,6 +1365,7 @@ namespace SuperTerm
             if (keyData == (Keys.Control | Keys.Shift | Keys.H) && ToggleSshCommandHints(Active)) return true;
             if (keyData == Keys.Escape)
             {
+                if (shortcutBar != null && shortcutBar.DismissFolder()) return true;
                 var active = Active;
                 if (active != null && active.CommandHints != null && active.CommandHints.ContainsFocus && ToggleSshCommandHints(active)) return true;
             }
@@ -1247,6 +1385,11 @@ namespace SuperTerm
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
             base.OnFormClosing(e);
+            if (!e.Cancel && e.CloseReason == CloseReason.UserClosing && !closing && DeferExitForCapture())
+            {
+                e.Cancel = true;
+                return;
+            }
             if (!e.Cancel && preferencesWindow != null) preferencesWindow.Close();
             if (!e.Cancel && workspaces.Count != 0)
             {
@@ -1262,8 +1405,11 @@ namespace SuperTerm
             {
                 if (preferencesWindow != null) preferencesWindow.Dispose();
                 update.Dispose();
+                ReleaseCapture();
+                captureTimer.Dispose();
                 hints.Dispose();
                 if (sessionIcons != null) sessionIcons.Dispose();
+                if (terminalBackdrop != null) terminalBackdrop.Dispose();
             }
             base.Dispose(disposing);
         }
@@ -1285,6 +1431,9 @@ namespace SuperTerm
             public SessionProfile PendingProfile;
             public SessionProfile JumpTarget;
             public string JumpOutputTail;
+            public JumpServerSession JumpServer;
+            public SshTerminal JumpFileTerminal;
+            public JumpServerTarget JumpFileTarget;
             public SshAccess PendingAccess;
             public Action ConnectionVerified;
             public FileTransferPane FilePane;

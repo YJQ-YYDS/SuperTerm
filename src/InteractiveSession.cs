@@ -131,19 +131,35 @@ namespace SuperTerm
             private static readonly Regex LoginPrompt = new Regex(
                 @"\A(?:(?:enter\s+)?(?:(?:your|login)\s+)?password|密码|(?:请)?输入(?:登录)?密码)\s*[:：]?\z",
                 RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            private static readonly Regex OtpPrompt = new Regex(
+                @"\A(?:(?:(?:please\s+)?(?:enter|input|type|provide)\s+)?(?:your\s+)?(?:(?:6|8)[ -]?digit\s+)?(?:(?:mfa|2fa|otp|totp)(?:\s+(?:code|verification code|token))?|(?:verification|authenticator|one[ -]time)\s+(?:code|password|token))|(?:请\s*)?(?:输入\s*)?(?:动态验证码|验证码|动态口令|一次性密码|一次性口令|(?:MFA|2FA|OTP|TOTP)\s*验证码))\s*[:：?.。？]?\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            private const string OtpDigitRequest = @"(?:please\s+)?enter\s+(?<digits>[68])\s+digits?\s*[.:：]?";
+            private static readonly Regex MfaAuthPrompt = new Regex(
+                @"\A(?:" + OtpDigitRequest + @"\s+)?(?:\[mfa\s+auth\]|mfa\s+auth)\s*[:：]?\z",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            private static readonly Regex OtpDigitInstruction = new Regex(
+                @"\A" + OtpDigitRequest + @"\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             private readonly SshAccess access;
             private readonly CancellationToken cancellationToken;
+            private readonly bool retryMfaManually;
             private CancellationToken promptToken;
             private bool challengeReceived;
             private bool extraChallenge;
             public string LoginResponse { get; private set; }
             public bool PasswordRejected { get; private set; }
+            public bool UsedAutomaticMfa { get; private set; }
+            public bool ChallengedForMfa { get; private set; }
+            public bool AskedManuallyAfterAutomaticMfa { get; private set; }
+            public bool CancelledChallenge { get; private set; }
 
-            public InteractiveAuthentication(SshAccess access, LoginPassword password, string secret, CancellationToken cancellationToken)
+            public InteractiveAuthentication(SshAccess access, LoginPassword password, string secret, CancellationToken cancellationToken,
+                bool retryMfaManually)
                 : base(access.profile.User)
             {
                 this.access = access;
                 this.cancellationToken = cancellationToken;
+                this.retryMfaManually = retryMfaManually;
                 AuthenticationPrompt += delegate(object sender, AuthenticationPromptEventArgs challenge)
                 {
                     if (promptToken.IsCancellationRequested) throw new SshAuthenticationException("已取消 SSH 交互认证。");
@@ -151,7 +167,7 @@ namespace SuperTerm
                     bool firstChallenge = !challengeReceived;
                     challengeReceived = true;
                     var question = challenge.Prompts.Count == 1 ? challenge.Prompts.First() : null;
-                    bool asksPassword = question != null && !question.IsEchoed && LoginPrompt.IsMatch(question.Request.Trim());
+                    bool asksPassword = IsLoginPrompt(question);
                     if (asksPassword && ((password != null && password.Rejected) || (!extraChallenge && LoginResponse != null)))
                     {
                         PasswordRejected = true;
@@ -163,10 +179,73 @@ namespace SuperTerm
                         return;
                     }
                     if (!asksPassword || !firstChallenge) extraChallenge = true;
-                    if (access.prompt == null || !access.prompt(access.profile, challenge, promptToken))
+                    string notice;
+                    AuthenticationPrompt combinedPassword;
+                    if (TryAnswerMfa(challenge, password, secret, out notice, out combinedPassword)) return;
+                    var questionProfile = notice == null ? access.profile : access.profile.Copy();
+                    if (notice != null) questionProfile.MfaPromptNotice = notice;
+                    AskedManuallyAfterAutomaticMfa |= UsedAutomaticMfa;
+                    if (access.prompt == null || !access.prompt(questionProfile, challenge, promptToken))
+                    {
+                        CancelledChallenge = true;
                         throw new SshAuthenticationException("已取消 SSH 交互认证。");
-                    if (asksPassword && firstChallenge) LoginResponse = question.Response;
+                    }
+                    var login = asksPassword && firstChallenge ? question : combinedPassword;
+                    if (login != null) LoginResponse = login.Response;
                 };
+            }
+
+            private static bool IsLoginPrompt(AuthenticationPrompt question)
+            {
+                return question != null && !question.IsEchoed && LoginPrompt.IsMatch(question.Request.Trim());
+            }
+
+            private bool TryAnswerMfa(AuthenticationPromptEventArgs challenge, LoginPassword password, string secret,
+                out string notice, out AuthenticationPrompt combinedPassword)
+            {
+                notice = null;
+                combinedPassword = null;
+                if (access.profile.MfaAccountId == Guid.Empty) return false;
+                const string retryNotice = "服务器未接受自动填写的验证码，请使用当前验证码手动认证。";
+                var factors = challenge.Prompts.Where(item =>
+                    OtpPrompt.IsMatch(item.Request.Trim()) || MfaAuthPrompt.IsMatch(item.Request.Trim())).ToArray();
+                if (factors.Length == 0)
+                {
+                    if (retryMfaManually || UsedAutomaticMfa) notice = retryNotice;
+                    else if (!challenge.Prompts.All(IsLoginPrompt))
+                        notice = "无法识别服务器的验证码提示，请按服务器要求手动填写。";
+                    return false;
+                }
+                ChallengedForMfa = true;
+                var other = challenge.Prompts.Except(factors).ToArray();
+                if (factors.Length == 1 && other.Length == 1 && IsLoginPrompt(other[0]))
+                    combinedPassword = other[0];
+                if (retryMfaManually || UsedAutomaticMfa)
+                {
+                    notice = retryNotice;
+                    return false;
+                }
+                if (factors.Length != 1 || (other.Length != 0 &&
+                    (combinedPassword == null ||
+                        password == null || password.Rejected || String.IsNullOrEmpty(secret))))
+                {
+                    notice = "服务器同时要求其他认证信息，请手动填写本次认证。";
+                    return false;
+                }
+                string code = new MfaStore(ProfileStore.DataDirectory).ReadCurrentCode(access.profile.MfaAccountId, promptToken, out notice);
+                if (code == null) return false;
+                var digits = MfaAuthPrompt.Match(factors[0].Request.Trim()).Groups["digits"];
+                if (!digits.Success)
+                    digits = OtpDigitInstruction.Match((challenge.Instruction ?? "").Trim()).Groups["digits"];
+                if (digits.Success && digits.Value[0] - '0' != code.Length)
+                {
+                    notice = "所绑定账号的验证码位数与服务器要求不同，请核对 MFA 账号或手动输入。";
+                    return false;
+                }
+                if (combinedPassword != null) combinedPassword.Response = LoginResponse = secret;
+                factors[0].Response = code;
+                UsedAutomaticMfa = true;
+                return true;
             }
 
             public override AuthenticationResult Authenticate(Session session)
@@ -203,14 +282,14 @@ namespace SuperTerm
         private readonly Func<SshTerminal> jumpGateway;
         private SshForwardRoute route;
         private SshTerminal routeTerminal;
-        private volatile string secret;
+        private string secret;
         private readonly object gate = new object();
         private string accepted;
         private int references = 1;
         private int activeChallenges;
 
         public bool AwaitingAuthentication { get { return Volatile.Read(ref activeChallenges) != 0; } }
-        public string VerifiedPassword { get { return secret ?? ""; } }
+        public string VerifiedPassword { get { return Volatile.Read(ref secret) ?? ""; } }
 
         public SshAccess(SessionProfile profile, string secret, Func<string, string, bool> confirm)
             : this(profile, secret, confirm, null, null) { }
@@ -238,12 +317,15 @@ namespace SuperTerm
         private T ConnectWithAuthentication<T>(Func<ConnectionInfo, T> create, CancellationToken cancellationToken) where T : BaseClient
         {
             const int maxAttempts = 3;
-            string candidate = secret;
-            for (int attempt = 1; ; attempt++)
+            string initial = Volatile.Read(ref secret);
+            string candidate = initial;
+            int attempt = 1;
+            bool retryMfaManually = false;
+            while (true)
             {
                 var password = key == null ? new LoginPassword(profile.User, candidate) : null;
                 AuthenticationMethod method = (AuthenticationMethod)password ?? new PrivateKeyAuthenticationMethod(profile.User, key);
-                var interactive = new InteractiveAuthentication(this, password, candidate, cancellationToken);
+                var interactive = new InteractiveAuthentication(this, password, candidate, cancellationToken, retryMfaManually);
                 AuthenticationMethod[] methods = profile.KeyboardInteractive ? new AuthenticationMethod[] { interactive } : new[] { method, interactive };
                 cancellationToken.ThrowIfCancellationRequested();
                 var info = new ConnectionInfo(jumpGateway == null ? profile.Host : "127.0.0.1",
@@ -251,11 +333,22 @@ namespace SuperTerm
                 try
                 {
                     var client = Connect(create(info), cancellationToken);
-                    if (password != null) secret = interactive.LoginResponse ?? candidate;
+                    if (password != null)
+                        Interlocked.CompareExchange(ref secret, interactive.LoginResponse ?? candidate, initial);
                     return client;
                 }
                 catch (SshAuthenticationException)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (interactive.UsedAutomaticMfa && !interactive.AskedManuallyAfterAutomaticMfa && !retryMfaManually && prompt != null)
+                    {
+                        candidate = interactive.LoginResponse ?? candidate;
+                        retryMfaManually = true;
+                        continue;
+                    }
+                    if ((interactive.ChallengedForMfa || retryMfaManually) && !interactive.CancelledChallenge)
+                        throw new SshAuthenticationException("SSH 交互认证未通过，请检查 MFA 账号、当前验证码和设备时间。");
+                    if (interactive.CancelledChallenge) throw;
                     if (retryPassword == null || password == null || !(password.Rejected || interactive.PasswordRejected)) throw;
                     if (attempt >= maxAttempts) throw new SshAuthenticationException("密码认证已失败 3 次。");
                     Interlocked.Increment(ref activeChallenges);
@@ -263,6 +356,7 @@ namespace SuperTerm
                     finally { Interlocked.Decrement(ref activeChallenges); }
                     if (candidate == null || cancellationToken.IsCancellationRequested)
                         throw new SshAuthenticationException("已取消 SSH 密码认证。");
+                    attempt++;
                 }
             }
         }
@@ -288,9 +382,44 @@ namespace SuperTerm
             string fingerprint = "SHA256:" + args.FingerPrintSHA256;
             lock (gate)
             {
-                if (accepted == null && (profile.SkipHostKeyPrompt || confirm(profile.Host + ":" + profile.Port, fingerprint)))
-                    accepted = fingerprint;
+                if (accepted == null)
+                {
+                    if (profile.MfaAccountId != Guid.Empty)
+                    {
+                        if (profile.MfaHostFingerprint != null && profile.MfaHostFingerprint != fingerprint)
+                            throw new SshConnectionException("已绑定 MFA 的服务器指纹发生变化。请核实服务器身份后，在会话设置中重新绑定 MFA。");
+                        if (profile.MfaHostFingerprint == fingerprint || confirm(profile.Host + ":" + profile.Port, fingerprint))
+                        {
+                            accepted = fingerprint;
+                            if (profile.MfaHostFingerprint == null) RememberMfaHost(fingerprint);
+                        }
+                    }
+                    else if (profile.SkipHostKeyPrompt || confirm(profile.Host + ":" + profile.Port, fingerprint))
+                        accepted = fingerprint;
+                }
                 args.CanTrust = accepted == fingerprint;
+            }
+        }
+
+        private void RememberMfaHost(string fingerprint)
+        {
+            try
+            {
+                var store = new SessionCatalogStore(ProfileStore.DataDirectory);
+                store.Update(catalog =>
+                {
+                    var saved = catalog.Sessions.Find(item => item.Id == profile.Id);
+                    if (saved == null || saved.MfaAccountId != profile.MfaAccountId || saved.MfaHostFingerprint != null ||
+                        saved.Port != profile.Port || saved.User != profile.User ||
+                        !String.Equals(saved.Host, profile.Host, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidOperationException("MFA 会话已变更。");
+                    saved.MfaHostFingerprint = fingerprint;
+                });
+            }
+            catch (Exception error)
+            {
+                if (!MfaStore.IsReadError(error) && !(error is InvalidOperationException)) throw;
+                // The current connection still uses the fingerprint the user just confirmed.
             }
         }
 
@@ -361,6 +490,7 @@ namespace SuperTerm
             private readonly object gate = new object();
             private int references = 1;
             public readonly SshClient Client;
+            public readonly JumpServerRouteCache JumpRoutes = new JumpServerRouteCache();
             public volatile bool Interrupted;
 
             public Transport(SshClient client)
@@ -416,9 +546,16 @@ namespace SuperTerm
 
         public SftpClient OpenSftpChannel()
         {
+            JumpServerRouteCache routes;
+            return OpenSftpChannel(out routes);
+        }
+
+        public SftpClient OpenSftpChannel(out JumpServerRouteCache routes)
+        {
             var transport = currentTransport;
             if (!Ready || Stopping || transport == null || !transport.TryRetain())
                 throw new IOException("原 SSH 连接不可用，无法打开 SFTP 通道。");
+            routes = transport.JumpRoutes;
             return new SharedSftpClient(transport.Client, transport.Release);
         }
 

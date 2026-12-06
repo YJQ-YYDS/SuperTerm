@@ -14,7 +14,7 @@ namespace SuperTerm
     internal sealed partial class FileTransferPane
     {
         private readonly Queue<TransferJob> pendingTransfers = new Queue<TransferJob>();
-        private readonly ListView transferList = new ListView { Dock = DockStyle.Fill, View = View.Details,
+        private readonly ListView transferList = new TransferListView { Dock = DockStyle.Fill, View = View.Details,
             FullRowSelect = true, MultiSelect = false, HeaderStyle = ColumnHeaderStyle.Nonclickable, BorderStyle = BorderStyle.None,
             AccessibleName = "传输任务", ShowItemToolTips = true };
         private readonly ThemeButton transferToggle = Ui.Button("传输队列", ButtonKind.Secondary, Glyph.FileTransfer);
@@ -39,6 +39,7 @@ namespace SuperTerm
             public bool Finished;
             public bool CancelRequested;
             public bool Retryable;
+            public bool SkippedFile;
             public int SkippedLinks { get; private set; }
             public readonly List<string> SkippedLinkPaths = new List<string>();
 
@@ -208,7 +209,7 @@ namespace SuperTerm
 
         private sealed class TransferBatch
         {
-            public int Uploaded, Downloaded, SkippedLinks;
+            public int Uploaded, Downloaded, SkippedLinks, SkippedFiles;
             public Exception LastError;
         }
 
@@ -255,8 +256,14 @@ namespace SuperTerm
             {
                 job.Clock.Stop();
                 transferTimer.Stop();
-                ShowTransferProgress(job, error == null);
-                if (error == null)
+                ShowTransferProgress(job, error == null && !job.SkippedFile);
+                if (error == null && job.SkippedFile)
+                {
+                    batch.SkippedFiles++;
+                    job.Row.SubItems[2].Text = "已跳过";
+                    job.Row.ForeColor = Ui.Muted;
+                }
+                else if (error == null)
                 {
                     if (job.Upload) batch.Uploaded++;
                     else batch.Downloaded++;
@@ -322,7 +329,10 @@ namespace SuperTerm
             else
             {
                 deferredBrowse = false;
-                if (batch.LastError == null && batch.Uploaded == 0 && batch.Downloaded == 0)
+                if (batch.LastError == null && batch.SkippedFiles > 0)
+                    status.Text = idleText = (batch.Uploaded == 0 && batch.Downloaded == 0 ? "" : idleText + " · ") +
+                        "已跳过 " + batch.SkippedFiles + " 个同名文件";
+                else if (batch.LastError == null && batch.Uploaded == 0 && batch.Downloaded == 0)
                     status.Text = idleText = "已取消传输。";
                 StartTransferQueue();
             }

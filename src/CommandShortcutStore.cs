@@ -21,6 +21,8 @@ namespace SuperTerm
         [DataMember] public Guid Id = Guid.NewGuid();
         [DataMember] public string Name = "";
         [DataMember] public string Command = "";
+        [DataMember(EmitDefaultValue = false)] public bool IsFolder;
+        [DataMember(EmitDefaultValue = false)] public Guid ParentId;
         [DataMember(EmitDefaultValue = false)] public bool AutoExecute;
         [DataMember(EmitDefaultValue = false)] public bool ShellScript; // Retains the mode of older saved entries.
         [DataMember(EmitDefaultValue = false)] public bool TerminalFlow;
@@ -135,6 +137,9 @@ namespace SuperTerm
         public bool IsValid()
         {
             if (Id == Guid.Empty || !IsSingleLine(Name) || Name.Length > NameLimit) return false;
+            if (IsFolder)
+                return !String.IsNullOrWhiteSpace(Name) && Command == "" && !AutoExecute && !ShellScript &&
+                    !TerminalFlow && !ForAuthentication && String.IsNullOrEmpty(Variables);
             if (ForAuthentication)
                 return Command == "" && !AutoExecute && !ShellScript && !TerminalFlow && String.IsNullOrEmpty(Variables) &&
                     ProtectedPassword.Length > 0 && ProtectedPassword.Length <= 32768;
@@ -155,6 +160,7 @@ namespace SuperTerm
 
     internal sealed class CommandShortcutStore
     {
+        internal const int MaxFolderDepth = 4;
         private readonly string path;
 
         public CommandShortcutStore(string directory) { path = Path.Combine(directory, "command-shortcuts.json"); }
@@ -183,7 +189,9 @@ namespace SuperTerm
                 {
                     var entries = Load().ToList();
                     edit(entries);
-                    ProfileStore.WriteAtomically(path, stream => Write(stream, entries.ToArray()));
+                    var snapshot = entries.ToArray();
+                    Validate(snapshot);
+                    ProfileStore.WriteAtomically(path, stream => Write(stream, snapshot));
                 }
                 finally { gate.ReleaseMutex(); }
             }
@@ -193,10 +201,28 @@ namespace SuperTerm
         {
             var serializer = new DataContractJsonSerializer(typeof(CommandShortcut[]));
             var entries = (CommandShortcut[])serializer.ReadObject(file);
+            Validate(entries);
+            return entries;
+        }
+
+        private static void Validate(CommandShortcut[] entries)
+        {
             if (entries == null || entries.Any(entry => entry == null || !entry.IsValid()) ||
                 entries.Select(entry => entry.Id).Distinct().Count() != entries.Length)
                 throw new InvalidDataException("快捷命令配置无效。");
-            return entries;
+            var items = entries.ToDictionary(entry => entry.Id);
+            foreach (var entry in entries)
+            {
+                int depth = entry.IsFolder ? 1 : 0;
+                Guid parentId = entry.ParentId;
+                while (parentId != Guid.Empty)
+                {
+                    CommandShortcut parent;
+                    if (++depth > MaxFolderDepth || !items.TryGetValue(parentId, out parent) || !parent.IsFolder)
+                        throw new InvalidDataException("目录位置无效。快捷命令最多支持 " + MaxFolderDepth + " 级目录，目录不能移入自身或其子目录。");
+                    parentId = parent.ParentId;
+                }
+            }
         }
 
         public static void Write(Stream file, CommandShortcut[] entries)
@@ -211,44 +237,121 @@ namespace SuperTerm
 
         public CommandShortcut[] Exportable(HashSet<Guid> selection)
         {
-            return Load().Where(entry => !entry.ForAuthentication &&
-                (selection == null || selection.Contains(entry.Id))).ToArray();
+            var entries = Load().Where(entry => !entry.ForAuthentication).ToArray();
+            if (selection == null) return entries;
+            if (selection.Count == 1)
+            {
+                var single = entries.FirstOrDefault(entry => selection.Contains(entry.Id));
+                if (single == null) return new CommandShortcut[0];
+                if (!single.IsFolder)
+                {
+                    single.ParentId = Guid.Empty;
+                    return new[] { single };
+                }
+            }
+            var items = entries.ToDictionary(entry => entry.Id);
+            var included = new HashSet<Guid>(selection);
+            foreach (var entry in entries)
+            {
+                Guid parentId = entry.ParentId;
+                var parents = new List<Guid>();
+                while (parentId != Guid.Empty)
+                {
+                    parents.Add(parentId);
+                    parentId = items[parentId].ParentId;
+                }
+                if (parents.Any(selection.Contains)) included.Add(entry.Id);
+                if (included.Contains(entry.Id)) included.UnionWith(parents);
+            }
+            return entries.Where(entry => included.Contains(entry.Id)).ToArray();
         }
 
         public void Move(Guid id, Guid? anchor, bool after)
         {
+            Update(entries => MoveItem(entries, id, null, anchor, after));
+        }
+
+        public void MoveTo(Guid id, Guid parentId, Guid? anchor, bool after)
+        {
+            Update(entries => MoveItem(entries, id, parentId, anchor, after));
+        }
+
+        private static void MoveItem(List<CommandShortcut> entries, Guid id, Guid? parentId, Guid? anchor, bool after)
+        {
+            var entry = entries.Find(item => item.Id == id);
+            var target = anchor.HasValue ? entries.Find(item => item.Id == anchor.Value) : null;
+            if (entry == null || anchor == id || (anchor.HasValue && target == null)) return;
+            entry.ParentId = target == null ? parentId ?? entry.ParentId : target.ParentId;
+            entries.Remove(entry);
+            int index = target == null ? entries.Count : entries.IndexOf(target) + (after ? 1 : 0);
+            entries.Insert(index, entry);
+        }
+
+        public void RemoveFolder(Guid id)
+        {
             Update(entries =>
             {
-                var entry = entries.Find(item => item.Id == id);
-                if (entry == null || anchor == id || (anchor.HasValue && !entries.Exists(item => item.Id == anchor))) return;
-                entries.Remove(entry);
-                int index = anchor.HasValue ? entries.FindIndex(item => item.Id == anchor) + (after ? 1 : 0) : entries.Count;
-                entries.Insert(index, entry);
+                int index = entries.FindIndex(item => item.Id == id && item.IsFolder);
+                if (index < 0) return;
+                var folder = entries[index];
+                var children = entries.Where(item => item.ParentId == id).ToArray();
+                foreach (var child in children)
+                {
+                    child.ParentId = folder.ParentId;
+                    entries.Remove(child);
+                }
+                index = entries.IndexOf(folder);
+                entries.RemoveAt(index);
+                entries.InsertRange(index, children);
             });
         }
 
         public int Import(CommandShortcut[] imported)
         {
+            Validate(imported);
             int added = 0;
             Update(entries =>
             {
-                var existing = new HashSet<Tuple<string, string, string, bool, bool, bool>>(
-                    entries.Where(entry => !entry.ForAuthentication).Select(ImportIdentity));
-                foreach (var item in imported)
-                {
-                    if (item.ForAuthentication || !existing.Add(ImportIdentity(item))) continue;
-                    entries.Add(new CommandShortcut { Name = item.Name, Command = item.Command,
-                        AutoExecute = item.AutoExecute, Variables = item.Variables, ShellScript = item.ShellScript,
-                        TerminalFlow = item.TerminalFlow });
-                    added++;
-                }
+                var folders = entries.Where(entry => entry.IsFolder).ToLookup(entry => entry.ParentId);
+                var existing = new HashSet<Tuple<Guid, string, string, string, bool, bool, bool>>(
+                    entries.Where(entry => !entry.IsFolder && !entry.ForAuthentication).Select(entry => ImportIdentity(entry, entry.ParentId)));
+                ImportChildren(imported.ToLookup(item => item.ParentId), Guid.Empty, Guid.Empty, entries, folders, existing, ref added);
             });
             return added;
         }
 
-        private static Tuple<string, string, string, bool, bool, bool> ImportIdentity(CommandShortcut entry)
+        private static void ImportChildren(ILookup<Guid, CommandShortcut> incoming, Guid parent, Guid destination,
+            List<CommandShortcut> entries, ILookup<Guid, CommandShortcut> folders,
+            HashSet<Tuple<Guid, string, string, string, bool, bool, bool>> existing, ref int added)
         {
-            return Tuple.Create(entry.Name, entry.Command, entry.Variables ?? "", entry.ShellScript,
+            var claimedFolders = new HashSet<Guid>();
+            foreach (var item in incoming[parent])
+            {
+                if (item.ForAuthentication) continue;
+                if (item.IsFolder)
+                {
+                    var folder = folders[destination].FirstOrDefault(entry =>
+                        String.Equals(entry.Name, item.Name, StringComparison.OrdinalIgnoreCase) && claimedFolders.Add(entry.Id));
+                    if (folder == null)
+                    {
+                        folder = new CommandShortcut { Name = item.Name, ParentId = destination, IsFolder = true };
+                        entries.Add(folder);
+                    }
+                    ImportChildren(incoming, item.Id, folder.Id, entries, folders, existing, ref added);
+                }
+                else if (existing.Add(ImportIdentity(item, destination)))
+                {
+                    entries.Add(new CommandShortcut { Name = item.Name, Command = item.Command, ParentId = destination,
+                        AutoExecute = item.AutoExecute, Variables = item.Variables, ShellScript = item.ShellScript,
+                        TerminalFlow = item.TerminalFlow });
+                    added++;
+                }
+            }
+        }
+
+        private static Tuple<Guid, string, string, string, bool, bool, bool> ImportIdentity(CommandShortcut entry, Guid parent)
+        {
+            return Tuple.Create(parent, entry.Name, entry.Command, entry.Variables ?? "", entry.ShellScript,
                 entry.TerminalFlow, entry.StartsAutomatically);
         }
     }

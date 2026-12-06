@@ -15,6 +15,7 @@ namespace SuperTerm
         public Color Background = Ui.Surface;
         public Color Foreground = Ui.TerminalInk;
         public bool Bold;
+        public bool SyncTransparentTheme = true;
         public bool HighlightIp = true;
         public bool HighlightWords = true;
         public int Size = 13;
@@ -33,6 +34,7 @@ namespace SuperTerm
             if (edited.Background.ToArgb() != original.Background.ToArgb()) { Background = edited.Background; changed = true; }
             if (edited.Foreground.ToArgb() != original.Foreground.ToArgb()) { Foreground = edited.Foreground; changed = true; }
             if (edited.Bold != original.Bold) { Bold = edited.Bold; changed = true; }
+            if (edited.SyncTransparentTheme != original.SyncTransparentTheme) { SyncTransparentTheme = edited.SyncTransparentTheme; changed = true; }
             if (edited.HighlightIp != original.HighlightIp) { HighlightIp = edited.HighlightIp; changed = true; }
             if (edited.HighlightWords != original.HighlightWords) { HighlightWords = edited.HighlightWords; changed = true; }
             if (edited.Size != original.Size) { Size = edited.Size; changed = true; }
@@ -66,6 +68,7 @@ namespace SuperTerm
                 string[] lines = File.ReadAllLines(PathName);
                 if (lines.Length < 7)
                     return appearance;
+                if (lines.Length >= 8) appearance.SyncTransparentTheme = lines[7] != "0";
                 Color color;
                 int size;
                 if (TryColor(lines[0], out color)) appearance.Background = color;
@@ -84,14 +87,15 @@ namespace SuperTerm
             return appearance;
         }
 
-        public void Save()
+        public void Save(bool saveTransparency = false)
         {
             try
             {
+                if (!saveTransparency) SyncTransparentTheme = Load().SyncTransparentTheme;
                 Directory.CreateDirectory(Path.GetDirectoryName(PathName));
                 File.WriteAllLines(PathName, new[] { Hex(Background), Hex(Foreground), Bold ? "1" : "0",
                     HighlightIp ? "1" : "0", HighlightWords ? "1" : "0", Size.ToString(CultureInfo.InvariantCulture),
-                    Convert.ToBase64String(Encoding.UTF8.GetBytes(Keywords)) });
+                    Convert.ToBase64String(Encoding.UTF8.GetBytes(Keywords)), SyncTransparentTheme ? "1" : "0" });
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }

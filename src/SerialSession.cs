@@ -28,9 +28,19 @@ namespace SuperTerm
         [DataMember] public string EncodingName = "UTF-8";
         [DataMember] public string Enter = "CR";
 
+        public static bool ValidEncoding(string name)
+        {
+            return name == "UTF-8" || name == "GB18030" || name == "ASCII";
+        }
+
         public Encoding Encoding
         {
-            get { return Encoding.GetEncoding(EncodingName == "GB18030" ? 54936 : 65001); }
+            get
+            {
+                if (EncodingName == "ASCII")
+                    return Encoding.GetEncoding(20127, EncoderFallback.ExceptionFallback, DecoderFallback.ReplacementFallback);
+                return Encoding.GetEncoding(EncodingName == "GB18030" ? 54936 : 65001);
+            }
         }
 
         public string NewLine
@@ -84,7 +94,7 @@ namespace SuperTerm
                 settings.Dtr = values[6] == "1";
                 settings.Rts = values[7] == "1";
                 settings.Echo = values[8] == "1";
-                settings.EncodingName = values[9] == "GB18030" ? values[9] : "UTF-8";
+                settings.EncodingName = ValidEncoding(values[9]) ? values[9] : "UTF-8";
                 if (values[10] == "LF" || values[10] == "CRLF")
                     settings.Enter = values[10];
                 if (values.Length == 12 && (values[11] == "0" || values[11] == "1"))
@@ -208,6 +218,7 @@ namespace SuperTerm
         private readonly Encoding encoding;
         private int queuedBytes;
         private SerialError receiveErrors;
+        private int undecodableBytes;
         private bool receiveOverflow;
         private bool wakeClosed;
         private volatile bool stop;
@@ -255,7 +266,7 @@ namespace SuperTerm
             return true;
         }
 
-        public string TakeReceived(out bool overflow, out SerialError errors, out bool remaining)
+        public string TakeReceived(out bool overflow, out SerialError errors, out bool remaining, out int badBytes)
         {
             lock (receivedLock)
             {
@@ -267,6 +278,8 @@ namespace SuperTerm
                 receiveOverflow = false;
                 errors = receiveErrors;
                 receiveErrors = 0;
+                badBytes = undecodableBytes;
+                undecodableBytes = 0;
                 return result;
             }
         }
@@ -284,6 +297,7 @@ namespace SuperTerm
                     port.ReadTimeout = 30;
                     port.WriteTimeout = 1000;
                     port.ReadBufferSize = 65536;
+                    port.ParityReplace = 0;
                     port.ErrorReceived += RecordReceiveError;
                     port.DataReceived += delegate { WakeWorker(); };
                     port.Open();
@@ -336,8 +350,7 @@ namespace SuperTerm
         private void ReadAndWrite(SerialPort port)
         {
             var bytes = new byte[ChunkSize];
-            var chars = new char[encoding.GetMaxCharCount(bytes.Length)];
-            Decoder decoder = encoding.GetDecoder();
+            var decoder = new SerialReceiveDecoder(encoding, bytes.Length);
             while (!stop)
             {
                 byte[] pending;
@@ -353,11 +366,13 @@ namespace SuperTerm
                     try
                     {
                         int count = port.Read(bytes, 0, Math.Min(available, bytes.Length));
-                        int charCount = decoder.GetChars(bytes, 0, count, chars, 0);
+                        int badBytes;
+                        string text = decoder.Decode(bytes, count, out badBytes);
                         lock (receivedLock)
                         {
-                            if (!receiveOverflow && received.Length + charCount <= PendingLimit)
-                                received.Append(chars, 0, charCount);
+                            undecodableBytes += badBytes;
+                            if (!receiveOverflow && received.Length + text.Length <= PendingLimit)
+                                received.Append(text);
                             else
                                 receiveOverflow = true;
                         }

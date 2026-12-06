@@ -153,6 +153,40 @@ namespace SuperTerm
 
         public MfaStore(string directory) { path = Path.Combine(directory, "mfa.dat"); }
 
+        internal static bool IsReadError(Exception error)
+        {
+            return error is IOException || error is UnauthorizedAccessException || error is CryptographicException ||
+                error is SerializationException || error is System.Xml.XmlException;
+        }
+
+        internal string ReadCurrentCode(Guid id, CancellationToken token, out string notice)
+        {
+            notice = null;
+            MfaAccount[] accounts;
+            try { accounts = Load(); }
+            catch (Exception error)
+            {
+                if (!IsReadError(error)) throw;
+                notice = "无法读取本机 MFA 账号，请手动完成认证。";
+                return null;
+            }
+            try
+            {
+                var account = accounts.FirstOrDefault(item => item.Id == id);
+                if (account == null)
+                {
+                    notice = "所绑定的 MFA 账号已不存在，请手动输入验证码或重新绑定。";
+                    return null;
+                }
+                long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+                long remaining = account.Period - now % account.Period;
+                if (remaining <= 2) token.WaitHandle.WaitOne(TimeSpan.FromSeconds(remaining));
+                token.ThrowIfCancellationRequested();
+                return account.Code(DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            }
+            finally { Clear(accounts); }
+        }
+
         public MfaAccount[] Load()
         {
             byte[] encrypted;

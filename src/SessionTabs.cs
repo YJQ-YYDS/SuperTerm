@@ -24,6 +24,7 @@ namespace SuperTerm
         private TabHeader dragged;
         private Panel dropStrip;
         private TileStrip mergeTarget;
+        private TabHeader mergeHeader;
         private TileStrip newTabGroup;
         private int dropBefore = -1, dropMarker;
         private PaneArrangement arrangement;
@@ -60,7 +61,7 @@ namespace SuperTerm
             {
                 LayoutHeaders();
                 if (arrangement != PaneArrangement.Single)
-                    foreach (var group in Groups()) group.Height = bar.Height;
+                    foreach (var group in Groups()) LayoutTileStrip(group);
             };
             FontChanged += delegate { LayoutHeaders(); };
             HandleCreated += delegate { LayoutHeaders(); };
@@ -98,6 +99,12 @@ namespace SuperTerm
             };
             header.Label.MouseUp += openMenu;
             header.Close.MouseUp += openMenu;
+            MouseEventHandler wheel = delegate(object sender, MouseEventArgs e)
+            {
+                if (header.Group != null && header.Parent == header.Group) ScrollTileStrip(header.Group, e);
+            };
+            header.Label.MouseWheel += wheel;
+            header.Close.MouseWheel += wheel;
             header.Label.DragStarted += delegate
             {
                 dragged = header;
@@ -148,7 +155,7 @@ namespace SuperTerm
             header.Dispose();
             if (group != null && group.Current == null) group.Dispose();
             Renumber();
-            if (arrangement != PaneArrangement.Single && Groups().Length <= 1) Arrange(PaneArrangement.Single);
+            if (arrangement != PaneArrangement.Single && headers.Count <= 1) Arrange(PaneArrangement.Single);
             else
             {
                 LayoutHeaders();
@@ -159,6 +166,11 @@ namespace SuperTerm
         public PaneArrangement Arrangement { get { return arrangement; } }
         public bool UpdatingPages { get; private set; }
         public int Count { get { return headers.Count; } }
+        public int NumberOf(PaneLayout page)
+        {
+            var header = headers.Find(item => item.Page == page);
+            return header == null ? 0 : header.Number;
+        }
         public int VisiblePaneCount
         {
             get { return content.Panes.Sum(page => ((PaneLayout)page).PaneCount); }
@@ -182,6 +194,30 @@ namespace SuperTerm
             LayoutHeaders();
         }
 
+        public bool CanMoveToOwnGroup(PaneLayout page)
+        {
+            var header = headers.Find(item => item.Page == page);
+            return header != null && header.Group != null &&
+                headers.Any(item => item != header && item.Group == header.Group);
+        }
+
+        public void MoveToOwnGroup(PaneLayout page)
+        {
+            if (!CanMoveToOwnGroup(page)) return;
+            var header = headers.Find(item => item.Page == page);
+            var original = header.Group;
+            header.Page.SetTabStrip(null);
+            headers.Remove(header);
+            if (original.Current == header) original.Current = headers.First(item => item.Group == original);
+            int position = headers.FindLastIndex(item => item.Group == original);
+            header.Group = NewGroup(header);
+            headers.Insert(position + 1, header);
+            Renumber();
+            if (SelectedTab == page) RefreshPages();
+            else SelectPage(page);
+            LayoutHeaders();
+        }
+
         private TileStrip[] Groups()
         {
             return headers.Select(header => header.Group).Where(group => group != null).Distinct().ToArray();
@@ -192,6 +228,13 @@ namespace SuperTerm
             var group = new TileStrip { Current = header, Height = bar.Height };
             ConfigureStrip(group, group.Add, group.More);
             group.SizeChanged += delegate { LayoutTileStrip(group); };
+            group.Scrollbar.ValueChanged += delegate
+            {
+                if (group.UpdatingScroll) return;
+                group.FirstVisible = group.Scrollbar.Value;
+                LayoutTileStrip(group);
+            };
+            group.MouseWheel += delegate(object sender, MouseEventArgs e) { ScrollTileStrip(group, e); };
             return group;
         }
 
@@ -363,7 +406,6 @@ namespace SuperTerm
                 source.Dispose();
             }
             Renumber();
-            if (Groups().Length == 1) Arrange(PaneArrangement.Single);
             if (SelectedTab == header.Page) RefreshPages();
             SelectPage(header.Page);
         }
@@ -379,7 +421,8 @@ namespace SuperTerm
                 PreviewDrop(sender, e);
                 if (e.Effect == DragDropEffects.Move)
                 {
-                    if (mergeTarget != null) MergeDraggedTab();
+                    if (mergeHeader != null) MergeFromTabBar();
+                    else if (mergeTarget != null) MergeDraggedTab();
                     else MoveTab(dragged, dropBefore);
                 }
                 ClearDropMarker();
@@ -403,17 +446,34 @@ namespace SuperTerm
             }
             var group = strip as TileStrip;
             var point = strip.PointToClient(new Point(e.X, e.Y));
+            if (strip == bar && arrangement == PaneArrangement.Single)
+            {
+                var tab = headers.FirstOrDefault(item => item != dragged && item.Visible &&
+                    item.Parent == bar && item.Bounds.Contains(point));
+                if (tab != null && IsMergeCenter(tab, point.X))
+                {
+                    if (mergeHeader != tab)
+                    {
+                        ClearDropMarker();
+                        mergeHeader = tab;
+                        tab.MergePreview = true;
+                        tab.Invalidate();
+                    }
+                    e.Effect = DragDropEffects.Move;
+                    return;
+                }
+            }
             if (group != null && group != dragged.Group)
             {
                 var tab = headers.FirstOrDefault(item => item.Parent == group && item.Visible && item.Bounds.Contains(point));
                 if (headers.Count(item => item.Group == group) > 1 || headers.Count(item => item.Group == dragged.Group) > 1 ||
-                    tab == null || (point.X > tab.Left + 9 && point.X < tab.Right - 9))
+                    tab == null || IsMergeCenter(tab, point.X))
                 {
                     PreviewMerge(group.Current.Page, e);
                     return;
                 }
             }
-            if (mergeTarget != null) ClearDropMarker();
+            if (mergeTarget != null || mergeHeader != null) ClearDropMarker();
             if (dropStrip != strip) ClearDropMarker();
             dropStrip = strip;
             dropBefore = -1;
@@ -434,6 +494,22 @@ namespace SuperTerm
             strip.Invalidate();
         }
 
+        private static bool IsMergeCenter(TabHeader tab, int x)
+        {
+            int edge = Math.Min(16, Math.Max(8, tab.Width / 5));
+            return x >= tab.Left + edge && x < tab.Right - edge;
+        }
+
+        private void MergeFromTabBar()
+        {
+            var target = mergeHeader;
+            ClearDropMarker();
+            foreach (var header in headers) header.Group = NewGroup(header);
+            arrangement = PaneArrangement.SideBySide;
+            mergeTarget = target.Group;
+            MergeDraggedTab();
+        }
+
         private Panel FindStrip(Control control)
         {
             for (; control != null; control = control.Parent)
@@ -444,6 +520,12 @@ namespace SuperTerm
         private void ClearDropMarker()
         {
             dropBefore = -1;
+            if (mergeHeader != null)
+            {
+                mergeHeader.MergePreview = false;
+                mergeHeader.Invalidate();
+                mergeHeader = null;
+            }
             if (mergeTarget != null)
             {
                 mergeTarget.BackColor = Ui.Panel;
@@ -482,6 +564,24 @@ namespace SuperTerm
             if (headers.Count < 2) return false;
             int index = headers.IndexOf(selected);
             SelectedTab = headers[(index + step + headers.Count) % headers.Count].Page;
+            return true;
+        }
+
+        public bool SelectNumber(int number)
+        {
+            if (number < 1 || number > headers.Count) return false;
+            SelectPage(headers[number - 1].Page);
+            return true;
+        }
+
+        public bool ShowTabSwitcher(Form owner)
+        {
+            if (headers.Count == 0) return false;
+            using (var dialog = new SessionTabSwitcher(headers.Select(header => (Panel)header.Page).ToArray(), SelectedTab))
+            {
+                if (dialog.ShowDialog(owner) == DialogResult.OK && headers.Any(header => header.Page == dialog.SelectedPage))
+                    SelectPage(dialog.SelectedPage);
+            }
             return true;
         }
 
@@ -580,13 +680,20 @@ namespace SuperTerm
         private void LayoutTileStrip(TileStrip strip)
         {
             var members = headers.Where(header => header.Parent == strip).ToArray();
-            if (members.Length == 0 || !IsHandleCreated) return;
+            if (members.Length == 0 || !IsHandleCreated || strip.UpdatingScroll) return;
+            strip.UpdatingScroll = true;
+            try { LayoutTileHeaders(strip, members); }
+            finally { strip.UpdatingScroll = false; }
+        }
+
+        private void LayoutTileHeaders(TileStrip strip, TabHeader[] members)
+        {
             float scale;
             using (Graphics graphics = strip.CreateGraphics()) scale = graphics.DpiX / 96f;
             int spacing = (int)Math.Round(3 * scale);
             int button = (int)Math.Round(26 * scale);
-            int minimum = (int)Math.Round(74 * scale);
-            int height = Math.Max(1, strip.Height - spacing - 1);
+            int minimum = (int)Math.Round(39 * scale);
+            int height = Math.Max(1, bar.Height - spacing - 1);
             int available = Math.Max(1, strip.Width - 2 * spacing);
             int[] widths = members.Select(header => HeaderWidth(header, scale)).ToArray();
             int total = widths.Sum() + (members.Length - 1) * spacing;
@@ -596,25 +703,59 @@ namespace SuperTerm
             bool showAdd = available - moreSpace >= minimum + button + spacing;
             int room = available - moreSpace - (showAdd ? button + spacing : 0);
             int current = Array.IndexOf(members, strip.Current);
-            int first = 0;
-            int fit = 0;
-            for (int index = 0; index <= current; index++) fit += widths[index] + spacing;
-            while (fit - spacing > room && first < current) fit -= widths[first++] + spacing;
+            int lastStart = members.Length - 1;
+            int needed = widths[lastStart];
+            while (lastStart > 0 && needed + spacing + widths[lastStart - 1] <= room)
+                needed += spacing + widths[--lastStart];
+            bool scrolling = total > room && lastStart > 0;
+            int first = Math.Min(strip.FirstVisible, lastStart);
+            if (strip.LastCurrent != strip.Current && current >= 0)
+            {
+                if (current < first) first = current;
+                int fit = 0;
+                for (int index = first; index <= current; index++) fit += widths[index] + spacing;
+                while (fit - spacing > room && first < current) fit -= widths[first++] + spacing;
+            }
+            strip.LastCurrent = strip.Current;
+            strip.FirstVisible = scrolling ? Math.Min(first, lastStart) : 0;
+            first = strip.FirstVisible;
             int left = spacing;
+            int right = spacing + room;
             for (int index = 0; index < members.Length; index++)
             {
                 var header = members[index];
-                int width = index == current ? Math.Min(widths[index], spacing + room - left) : widths[index];
-                bool fits = index >= first && width > 0 && left + width <= spacing + room;
+                int width = Math.Min(widths[index], right - left);
+                bool fits = index >= first && (index == first ? width > 0 : width >= minimum);
                 header.Visible = fits;
                 if (!fits) continue;
                 header.SetBounds(left, spacing, width, height);
                 left += width + spacing;
             }
-            strip.Add.SetBounds(left, spacing, button, height);
+            strip.Add.SetBounds(Math.Min(left, right + spacing), spacing, button, height);
             strip.More.SetBounds(strip.Width - spacing - button, spacing, button, height);
             strip.Add.Visible = showAdd;
             strip.More.Visible = showMore;
+            strip.Scrollbar.Maximum = lastStart;
+            strip.Scrollbar.Value = first;
+            strip.Scrollbar.Visible = scrolling;
+            int scrollHeight = scrolling ? SystemInformation.HorizontalScrollBarHeight : 0;
+            strip.Scrollbar.SetBounds(spacing, bar.Height, available, scrollHeight);
+            if (strip.Height != bar.Height + scrollHeight)
+            {
+                strip.Height = bar.Height + scrollHeight;
+                var parent = strip.Parent;
+                if (parent != null && parent.IsHandleCreated)
+                    parent.BeginInvoke(new Action(() => { if (!parent.IsDisposed) parent.PerformLayout(); }));
+            }
+        }
+
+        private static void ScrollTileStrip(TileStrip strip, MouseEventArgs e)
+        {
+            if (!strip.Scrollbar.Visible || e.Delta == 0) return;
+            int step = Math.Max(1, Math.Abs(e.Delta) / SystemInformation.MouseWheelScrollDelta);
+            strip.Scrollbar.Value = Math.Max(0, Math.Min(strip.Scrollbar.Maximum,
+                strip.Scrollbar.Value - Math.Sign(e.Delta) * step));
+            if (e is HandledMouseEventArgs) ((HandledMouseEventArgs)e).Handled = true;
         }
 
         private static int HeaderWidth(TabHeader header, float scale)
@@ -657,7 +798,7 @@ namespace SuperTerm
 
         private sealed class TabHeader : Panel
         {
-            private static readonly Color SelectedFill = Color.FromArgb(230, 239, 251);
+            public bool MergePreview;
             private bool active;
             public readonly PaneLayout Page;
             public readonly TabLabel Label = new TabLabel { Dock = DockStyle.Fill };
@@ -679,13 +820,19 @@ namespace SuperTerm
             public void MarkSelected(bool value)
             {
                 active = value;
-                BackColor = active ? SelectedFill : Ui.Panel;
+                BackColor = active ? Ui.SelectedFill : Ui.Panel;
                 Invalidate(true);
             }
 
             protected override void OnPaint(PaintEventArgs e)
             {
                 base.OnPaint(e);
+                if (MergePreview)
+                {
+                    using (var highlight = new Pen(Ui.Accent, 3))
+                        e.Graphics.DrawLine(highlight, 0, Height - 2, Width, Height - 2);
+                    return;
+                }
                 if (!active) return;
                 using (var line = new Pen(Ui.Accent, 2))
                     e.Graphics.DrawLine(line, 0, Height - 1, Width, Height - 1);
@@ -695,9 +842,14 @@ namespace SuperTerm
         private sealed class TileStrip : Panel
         {
             public TabHeader Current;
+            public TabHeader LastCurrent;
+            public int FirstVisible;
+            public bool UpdatingScroll;
             public readonly ThemeButton Add = Ui.Button("", ButtonKind.Caption, Glyph.Plus);
             public readonly ThemeButton More = Ui.Button("", ButtonKind.Caption, Glyph.Chevron);
-            public TileStrip() { BackColor = Ui.Panel; }
+            public readonly HScrollBar Scrollbar = new HScrollBar { Visible = false, LargeChange = 1, SmallChange = 1,
+                AccessibleName = "横向滚动标签" };
+            public TileStrip() { BackColor = Ui.Panel; Controls.Add(Scrollbar); }
         }
 
         private sealed class TabLabel : Button

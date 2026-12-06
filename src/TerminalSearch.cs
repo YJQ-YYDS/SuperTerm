@@ -32,7 +32,7 @@ namespace SuperTerm
             }
         }
 
-        private void ShowOutputSearch()
+        internal void ShowOutputSearch()
         {
             if (searchBar == null)
             {

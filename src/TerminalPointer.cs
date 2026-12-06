@@ -92,6 +92,15 @@ namespace SuperTerm
 
         protected override void WndProc(ref Message message)
         {
+            if (message.Msg == 0x0109)
+            {
+                long codePoint = message.WParam.ToInt64();
+                if (codePoint == 0xffff) { message.Result = new IntPtr(1); return; }
+                if (codePoint < 0 || codePoint > 0x10ffff || (codePoint >= 0xd800 && codePoint <= 0xdfff)) return;
+                foreach (char character in Char.ConvertFromUtf32((int)codePoint)) OnKeyPress(new KeyPressEventArgs(character));
+                message.Result = IntPtr.Zero;
+                return;
+            }
             const int contextMenu = 0x007b;
             const int leftButtonDown = 0x0201, control = 0x0008;
             if (message.Msg == leftButtonDown && (message.WParam.ToInt64() & control) != 0)

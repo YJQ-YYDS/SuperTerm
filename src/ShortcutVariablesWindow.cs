@@ -7,6 +7,8 @@ namespace SuperTerm
 {
     internal sealed class ShortcutVariablesWindow : ThemeWindow
     {
+        public bool Submitted { get; private set; }
+
         public ShortcutVariablesWindow(string[] names, Dictionary<string, string> variables, bool execute) : base(false)
         {
             Text = "填写快捷命令变量";
@@ -21,7 +23,7 @@ namespace SuperTerm
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 24));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 39));
             layout.Controls.Add(Caption(Text, false), 0, 0);
-            layout.Controls.Add(Ui.Label("填写本次使用的值。", Ui.Muted), 0, 1);
+            layout.Controls.Add(Ui.Label("可从终端复制内容，粘贴到下方输入框。", Ui.Muted), 0, 1);
             var list = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
             var fields = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 2, RowCount = names.Length };
             fields.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 33));
@@ -59,9 +61,10 @@ namespace SuperTerm
                     return;
                 }
                 for (int index = 0; index < names.Length; index++) variables[names[index]] = inputs[index].Text;
-                DialogResult = DialogResult.OK;
+                Submitted = true;
+                Close();
             };
-            cancel.DialogResult = DialogResult.Cancel;
+            cancel.Click += delegate { Close(); };
             buttons.Controls.AddRange(new Control[] { accept, cancel });
             layout.Controls.Add(buttons, 0, 4);
             Controls.Add(layout);

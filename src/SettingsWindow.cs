@@ -39,7 +39,7 @@ namespace SuperTerm
             stop.SelectedIndex = (int)current.StopBits - 1;
             var flow = Ui.Choice("无", "XON/XOFF", "RTS/CTS", "RTS/CTS + XON/XOFF");
             flow.SelectedIndex = (int)current.Flow;
-            var encoding = Ui.Choice("UTF-8", "GB18030");
+            var encoding = Ui.Choice("UTF-8", "GB18030", "ASCII");
             encoding.SelectedItem = current.EncodingName;
             var enter = Ui.Choice("CR", "LF", "CRLF");
             enter.SelectedItem = current.Enter;

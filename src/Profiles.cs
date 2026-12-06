@@ -13,16 +13,21 @@ using System.Text.RegularExpressions;
 
 namespace SuperTerm
 {
-    internal enum NetworkProtocol { Ssh, Telnet, Sftp, Ftp, Scp }
+    internal enum NetworkProtocol { Ssh, Telnet, Sftp, Ftp, Scp, Rdp }
+    internal enum RdpClientMode { Windows, SuperTerm }
 
     [DataContract]
     internal sealed class SessionProfile
     {
+        internal const int MaxNameLength = 120;
+
         [DataMember] public Guid Id = Guid.NewGuid();
         [DataMember] public string Name = "";
         [DataMember(EmitDefaultValue = false)] public string Folder;
         [DataMember] public bool IsSerial;
         [DataMember(EmitDefaultValue = false)] public NetworkProtocol Protocol;
+        [DataMember(EmitDefaultValue = false)] public RdpClientMode RdpClient;
+        [DataMember(EmitDefaultValue = false)] public bool KeepRdpWindowOpenOnDisconnect;
         [DataMember] public string Host = "";
         [DataMember] public int Port = 22;
         [DataMember] public string User = "";
@@ -32,10 +37,13 @@ namespace SuperTerm
         [DataMember(EmitDefaultValue = false)] public bool KeyWithoutPassphrase;
         [DataMember(EmitDefaultValue = false)] public bool KeyboardInteractive;
         [DataMember(EmitDefaultValue = false)] public bool SkipHostKeyPrompt;
+        [DataMember(EmitDefaultValue = false)] public Guid MfaAccountId;
+        [DataMember(EmitDefaultValue = false)] public string MfaHostFingerprint;
         [DataMember(EmitDefaultValue = false)] public byte[] ProtectedKeyPassphrase;
         [DataMember(EmitDefaultValue = false)] public byte[] ProtectedPassword;
         [DataMember] public string ComPort = "";
         [DataMember] public SerialSettings Serial = new SerialSettings();
+        internal string MfaPromptNotice;
 
         public SessionProfile Copy()
         {
@@ -54,14 +62,14 @@ namespace SuperTerm
             get
             {
                 return !IsSerial && !UsesAnonymousFtp && String.IsNullOrEmpty(KeyPath) &&
-                    (UsesSsh || Protocol == NetworkProtocol.Ftp);
+                    (UsesSsh || Protocol == NetworkProtocol.Ftp || Protocol == NetworkProtocol.Rdp);
             }
         }
         public string ProtocolName { get { return IsSerial ? "Console" : Protocol.ToString().ToUpperInvariant(); } }
 
         public static int DefaultPort(NetworkProtocol protocol)
         {
-            return protocol == NetworkProtocol.Telnet ? 23 : protocol == NetworkProtocol.Ftp ? 21 : 22;
+            return protocol == NetworkProtocol.Rdp ? 3389 : protocol == NetworkProtocol.Telnet ? 23 : protocol == NetworkProtocol.Ftp ? 21 : 22;
         }
 
         public string LoadKeyPassphrase() { return Unprotect(ProtectedKeyPassphrase); }
@@ -74,7 +82,14 @@ namespace SuperTerm
             var copy = Copy();
             copy.ProtectedKeyPassphrase = null;
             copy.ProtectedPassword = null;
+            copy.ClearMfaBinding();
             return copy;
+        }
+
+        internal void ClearMfaBinding()
+        {
+            MfaAccountId = Guid.Empty;
+            MfaHostFingerprint = null;
         }
 
         private static string Unprotect(byte[] encrypted)
@@ -107,21 +122,33 @@ namespace SuperTerm
             return clear == null ? null : ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser);
         }
 
+        public void ValidateRdpPassword(string password)
+        {
+            if (!IsSerial && Protocol == NetworkProtocol.Rdp && String.IsNullOrWhiteSpace(User) && !String.IsNullOrEmpty(password))
+                throw new InvalidDataException("保存或使用 RDP 密码前，请先填写用户名。");
+        }
+
         public void Validate()
         {
-            if (Id == Guid.Empty || String.IsNullOrWhiteSpace(Name) || Name.Length > 120 || Name.Any(Char.IsControl))
+            if (Id == Guid.Empty || String.IsNullOrWhiteSpace(Name) || Name.Length > MaxNameLength || Name.Any(Char.IsControl))
                 throw new InvalidDataException("会话名称无效。");
+            if (!Enum.IsDefined(typeof(RdpClientMode), RdpClient))
+                throw new InvalidDataException("RDP 连接窗口设置无效。");
             if (ProtectedPassword != null && (!CanSavePassword || ProtectedPassword.Length > 16384))
                 throw new InvalidDataException("会话密码设置无效。");
             if (KeyboardInteractive && (IsSerial || !UsesSsh || !String.IsNullOrEmpty(KeyPath)))
                 throw new InvalidDataException("交互认证设置无效。");
+            if ((MfaAccountId != Guid.Empty && (IsSerial || !UsesSsh || String.IsNullOrWhiteSpace(User))) ||
+                (MfaHostFingerprint != null && (MfaAccountId == Guid.Empty ||
+                    !Regex.IsMatch(MfaHostFingerprint, @"\ASHA256:[A-Za-z0-9+/]{43}=?\z"))))
+                throw new InvalidDataException("MFA 会话绑定无效。");
             if (IsSerial)
             {
                 if (!Regex.IsMatch(ComPort ?? "", @"^COM[0-9]{1,5}$", RegexOptions.IgnoreCase) || Serial == null ||
                     Serial.Baud < 1 || Serial.Baud > 4000000 || Serial.DataBits < 5 || Serial.DataBits > 8 ||
                     !Enum.IsDefined(typeof(Parity), Serial.Parity) || !Enum.IsDefined(typeof(StopBits), Serial.StopBits) ||
                     Serial.StopBits == StopBits.None || !Enum.IsDefined(typeof(Handshake), Serial.Flow) ||
-                    (Serial.EncodingName != "UTF-8" && Serial.EncodingName != "GB18030") ||
+                    !SerialSettings.ValidEncoding(Serial.EncodingName) ||
                     (Serial.Enter != "CR" && Serial.Enter != "LF" && Serial.Enter != "CRLF"))
                     throw new InvalidDataException("串口会话参数无效。");
             }
@@ -131,7 +158,7 @@ namespace SuperTerm
                 (Protocol == NetworkProtocol.Telnet && !String.IsNullOrEmpty(TelnetEncodingName) &&
                     TelnetEncodingName != "UTF-8" && TelnetEncodingName != "GB18030") ||
                 (Protocol != NetworkProtocol.Telnet && !UsesAnonymousFtp && (User == null || User.Length > 128 ||
-                    User.Any(c => Char.IsWhiteSpace(c) || Char.IsControl(c) || c == '@'))) ||
+                    User.Any(c => Char.IsControl(c) || (Protocol != NetworkProtocol.Rdp && (Char.IsWhiteSpace(c) || c == '@'))))) ||
                 (KeyPath != null && (KeyPath.Length > 2048 || KeyPath.Any(Char.IsControl))) ||
                 (ProtectedKeyPassphrase != null && (ProtectedKeyPassphrase.Length > 16384 || KeyWithoutPassphrase || String.IsNullOrEmpty(KeyPath))))
                 throw new InvalidDataException("请检查主机、端口和用户名。");
@@ -171,6 +198,13 @@ namespace SuperTerm
             return ParseAccountConnection(command, protocol);
         }
 
+        public static SessionProfile ParseRdp(string command)
+        {
+            var profile = ParseAccountConnection(command, NetworkProtocol.Rdp);
+            profile.RdpClient = RdpClientMode.SuperTerm;
+            return profile;
+        }
+
         private static SessionProfile ParseAccountConnection(string command, NetworkProtocol protocol)
         {
             string[] words = Regex.Split(command.Trim(), @"\s+");
@@ -202,7 +236,7 @@ namespace SuperTerm
             result.Host = destination.Substring(at + 1).Trim('[', ']');
             result.Name = destination;
             if (String.IsNullOrEmpty(result.Host) || Uri.CheckHostName(result.Host) == UriHostNameType.Unknown ||
-                result.Port < 1 || result.Port > 65535 || result.User.Contains("@") ||
+                result.Port < 1 || result.Port > 65535 || (protocol != NetworkProtocol.Rdp && result.User.Contains("@")) ||
                 (protocol != NetworkProtocol.Ssh && (result.User.Length > 128 || result.User.Any(Char.IsControl))))
                 throw new InvalidDataException("请检查" + commandName.ToUpperInvariant() + " 的用户名、主机和端口。");
             result.FtpAnonymous = protocol == NetworkProtocol.Ftp &&

@@ -48,14 +48,17 @@ namespace SuperTerm
         public bool ScreenCleared { get; private set; }
         public bool Alternate { get { return main != null; } }
         public int HistoryCount { get { return Alternate ? 0 : historyCount; } }
+        public int MainHistoryCount { get { return historyCount; } }
         public long Shift { get; private set; }
         public bool CursorVisible { get; private set; }
         public bool ApplicationCursor { get; private set; }
         public bool BracketedPaste { get; private set; }
         public int MouseMode { get; private set; }
         public bool SgrMouse { get; private set; }
+        public string ReportedWorkingDirectory;
         public Action<string> Reply;
         public Action<int, int> SizeReported;
+        public Action<Cell[], bool> HistoryDiscarded;
 
         public TerminalBuffer(int columns, int rows)
         {
@@ -95,6 +98,7 @@ namespace SuperTerm
             var replacement = new Cell[limit][];
             int keep = Math.Min(historyCount, limit);
             int dropped = historyCount - keep;
+            ArchiveHistory(dropped);
             for (int row = 0; row < keep; row++)
                 replacement[row] = history[(historyHead + dropped + row) % history.Length];
             history = replacement;
@@ -107,6 +111,11 @@ namespace SuperTerm
         public Cell[] GetDisplayRow(int row)
         {
             return OriginalWidth(GetRow(row));
+        }
+
+        public Cell[] GetMainTextRow(int row)
+        {
+            return OriginalWidth(row < historyCount ? history[(historyHead + row) % history.Length] : (main ?? screen)[row - historyCount]);
         }
 
         private Cell[] OriginalWidth(Cell[] row)
@@ -134,7 +143,7 @@ namespace SuperTerm
         {
             MouseMode = 0;
             SgrMouse = readingOsc = false;
-            activeLink = null;
+            activeLink = ReportedWorkingDirectory = null;
             osc.Clear();
         }
 
@@ -304,6 +313,19 @@ namespace SuperTerm
         {
             if (osc.Length > 4096) return;
             string value = osc.ToString();
+            if (value.StartsWith("7;", StringComparison.Ordinal))
+            {
+                Uri directory;
+                string location = value.Substring(2);
+                ReportedWorkingDirectory = location.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
+                    Uri.TryCreate(location, UriKind.Absolute, out directory) && directory.IsFile &&
+                    directory.Query.Length == 0 && directory.Fragment.Length == 0
+                    ? Uri.UnescapeDataString(directory.AbsolutePath) : null;
+                if (ReportedWorkingDirectory != null && (!ReportedWorkingDirectory.StartsWith("/", StringComparison.Ordinal) ||
+                    Array.Exists(ReportedWorkingDirectory.ToCharArray(), Char.IsControl)))
+                    ReportedWorkingDirectory = null;
+                return;
+            }
             if (!value.StartsWith("8;", StringComparison.Ordinal)) return;
             int separator = value.IndexOf(';', 2);
             if (separator >= 0) activeLink = WebLink(value.Substring(separator + 1));
@@ -628,8 +650,9 @@ namespace SuperTerm
 
         private void AddHistory(Cell[] row)
         {
-            if (history.Length == 0) { Shift++; return; }
             row = OriginalWidth(row);
+            if (history.Length == 0) { ArchiveRow(row); Shift++; return; }
+            if (historyCount == history.Length) ArchiveRow(history[historyHead]);
             history[(historyHead + historyCount) % history.Length] = row;
             if (historyCount == history.Length)
             {
@@ -641,9 +664,21 @@ namespace SuperTerm
 
         private void ClearHistory()
         {
+            ArchiveHistory(historyCount);
             Shift += historyCount;
             Array.Clear(history, 0, history.Length);
             historyHead = historyCount = 0;
+        }
+
+        private void ArchiveHistory(int count)
+        {
+            if (HistoryDiscarded == null) return;
+            for (int row = 0; row < count; row++) ArchiveRow(history[(historyHead + row) % history.Length]);
+        }
+
+        private void ArchiveRow(Cell[] row)
+        {
+            if (HistoryDiscarded != null) HistoryDiscarded(row, ContinuesOnNextRow(row));
         }
 
         private void ScrollUp(int start, int end, int count, bool keepHistory)

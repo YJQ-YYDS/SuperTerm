@@ -16,9 +16,14 @@ namespace SuperTerm
 
         public bool StartShortcutSequence(string[] commands, bool execute)
         {
+            return StartShortcutSequence(commands, execute, true);
+        }
+
+        internal bool StartShortcutSequence(string[] commands, bool execute, bool focus)
+        {
             if (!connected || commands.Length < 2 || !TerminalPrompt.IsCleanShellPrompt(buffer)) return false;
             CancelShortcutSequence(null);
-            Focus();
+            if (focus) Focus();
             shortcutCommands = commands;
             nextShortcutCommand = 1;
             shortcutWaitForEnter = !execute;

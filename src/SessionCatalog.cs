@@ -99,6 +99,31 @@ namespace SuperTerm
             return destination;
         }
 
+        public string RenameFolder(string folder, string name)
+        {
+            string current = Folders.Find(path => FolderComparer.Equals(path, folder));
+            if (current == null) throw new InvalidDataException("该目录已被删除或移动。");
+            if (name.IndexOf('/') >= 0) throw new InvalidDataException("目录名称不能包含斜杠。");
+            string parent = Parent(current);
+            string destination = parent.Length == 0 ? name : parent + "/" + name;
+            ValidateFolder(destination);
+            if (!FolderComparer.Equals(current, destination) && Folders.Contains(destination, FolderComparer))
+                throw new InvalidDataException("同一目录下已有此名称。");
+            if (current == destination) return current;
+
+            var updatedFolders = Folders.Select(path =>
+            {
+                if (!InFolder(path, current)) return path;
+                string renamed = destination + path.Substring(current.Length);
+                ValidateFolder(renamed);
+                return renamed;
+            }).ToList();
+            foreach (var profile in Sessions.Where(item => InFolder(item.Folder, current)))
+                profile.Folder = destination + profile.Folder.Substring(current.Length);
+            Folders = updatedFolders;
+            return destination;
+        }
+
         public void AddFolder(string path)
         {
             ValidateFolder(path);

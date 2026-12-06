@@ -38,6 +38,12 @@ namespace SuperTerm
             else if (workspace.Profile != null)
                 MenuItem(menu, "会话另存为…", delegate { SaveWorkspaceAs(workspace); }, CanSaveWorkspace(workspace));
             menu.Items.Add(TabArrangementMenu(group));
+            MenuItem(menu, "移到独立分屏", delegate
+            {
+                tabs.MoveToOwnGroup(group);
+                FocusWorkspace(Active);
+                UpdateActions();
+            }, tabs.CanMoveToOwnGroup(group));
             MenuItem(menu, "关闭标签", delegate { CloseTab(group); }, group.Panes.Any(pane => !workspaces[pane].Closing));
             menu.Items.Add(new ToolStripSeparator());
             TabDisplayItem(menu, "显示标签编号", SessionTabDisplay.Numbers);
@@ -87,6 +93,7 @@ namespace SuperTerm
         {
             workspace.JumpTarget = null;
             workspace.JumpOutputTail = null;
+            workspace.JumpServer = null;
             workspace.WaitingForAutoReconnect = false;
             workspace.Reconnecting = workspace.Ended = workspace.AuthenticationSaved = false;
             workspace.Fallback = null;
@@ -311,7 +318,7 @@ namespace SuperTerm
         private void OpenFiles(Workspace workspace)
         {
             if (!CanOpenFiles(workspace)) return;
-            if (workspace.JumpTarget != null)
+            if (workspace.JumpTarget != null || (workspace.JumpServer != null && workspace.JumpServer.HasSshTarget))
             {
                 OpenJumpFiles(workspace);
                 return;

@@ -501,11 +501,13 @@ namespace SuperTerm
             if (scanning) return;
             scanning = true;
             Enabled = false;
-            var windows = new List<Form>();
+            var windows = new Dictionary<Form, double>();
             for (Form form = this; form is MfaEntryWindow || form is MfaWindow || form is MainWindow; form = form.Owner)
             {
-                windows.Add(form);
+                windows.Add(form, form.Opacity);
                 form.Opacity = 0;
+                var main = form as MainWindow;
+                if (main != null) main.UpdateTerminalBackdrop();
             }
             try
             {
@@ -518,7 +520,13 @@ namespace SuperTerm
             catch (Exception failure) { if (!IsDisposed) ShowError(failure.Message); }
             finally
             {
-                foreach (var form in windows) if (!form.IsDisposed) form.Opacity = 1;
+                foreach (var window in windows)
+                {
+                    if (window.Key.IsDisposed) continue;
+                    window.Key.Opacity = window.Value;
+                    var main = window.Key as MainWindow;
+                    if (main != null) main.UpdateTerminalBackdrop();
+                }
                 scanning = false;
                 if (!IsDisposed) { Enabled = true; Activate(); }
             }

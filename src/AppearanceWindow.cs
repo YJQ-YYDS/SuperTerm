@@ -26,7 +26,7 @@ namespace SuperTerm
         };
 
         private readonly TextBox background, foreground, keywords;
-        private readonly ThemeCheck bold;
+        private readonly ThemeCheck bold, syncTransparentTheme;
         private readonly Label error = Ui.Label("", Ui.Red);
         private readonly TerminalView preview = new TerminalView { TabStop = false };
         public TerminalAppearance Appearance { get; private set; }
@@ -59,17 +59,25 @@ namespace SuperTerm
             var presets = Ui.Choice("选择预设");
             presets.Items.AddRange(ColorPresets);
             presets.SelectedIndex = 0;
-            var backdrop = new ColorField(current.Background);
-            var lettering = new ColorField(current.Foreground);
+            var backdrop = new ColorField(current.Background, "背景颜色", () => ChooseColor(true));
+            var lettering = new ColorField(current.Foreground, "文字颜色", () => ChooseColor(false));
             background = backdrop.Editor;
             foreground = lettering.Editor;
             background.AccessibleName = "终端背景 HEX";
             foreground.AccessibleName = "终端文字 HEX";
-            bold = new ThemeCheck { Text = "加粗全部终端文字", Checked = current.Bold, Size = new Size(180, 30) };
+            var options = new TableLayoutPanel { Height = 30, ColumnCount = 2, RowCount = 1, Margin = Padding.Empty };
+            options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 53));
+            options.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 47));
+            bold = new ThemeCheck { Text = "加粗全部终端文字", Checked = current.Bold, Dock = DockStyle.Fill, Margin = Padding.Empty };
+            syncTransparentTheme = new ThemeCheck { Text = "同步透明主题", Checked = current.SyncTransparentTheme,
+                Dock = DockStyle.Fill, Margin = Padding.Empty,
+                AccessibleDescription = "使用黑白透明主题时，控制终端背景是否跟随窗口透明效果。" };
+            options.Controls.Add(bold, 0, 0);
+            options.Controls.Add(syncTransparentTheme, 1, 0);
             SettingsWindow.AddRow(layout, 0, "配色预设", presets);
             SettingsWindow.AddRow(layout, 1, "背景颜色", backdrop);
             SettingsWindow.AddRow(layout, 2, "字体颜色", lettering);
-            SettingsWindow.AddRow(layout, 3, "字重", bold);
+            SettingsWindow.AddRow(layout, 3, "显示选项", options);
 
             var caption = Ui.Label("自定义高亮关键词（用逗号或换行分隔）", Ui.Muted);
             caption.Margin = Padding.Empty;
@@ -139,8 +147,24 @@ namespace SuperTerm
             result.Background = backdrop;
             result.Foreground = lettering;
             result.Bold = bold.Checked;
+            result.SyncTransparentTheme = syncTransparentTheme.Checked;
             result.Keywords = keywords.Text;
             return result;
+        }
+
+        private void ChooseColor(bool chooseBackground)
+        {
+            Color backdrop, lettering;
+            if (!TerminalAppearance.TryColor(background.Text, out backdrop)) backdrop = Appearance.Background;
+            if (!TerminalAppearance.TryColor(foreground.Text, out lettering)) lettering = Appearance.Foreground;
+            var field = chooseBackground ? background : foreground;
+            string previous = field.Text;
+            using (var picker = new TerminalColorWindow(chooseBackground ? "背景颜色" : "文字颜色",
+                backdrop, lettering, chooseBackground))
+            {
+                picker.ColorChanged += color => field.Text = TerminalAppearance.Hex(color);
+                if (picker.ShowDialog(this) != DialogResult.OK) field.Text = previous;
+            }
         }
 
         private void RefreshPreview()
@@ -160,16 +184,26 @@ namespace SuperTerm
         {
             public readonly TextBox Editor;
 
-            public ColorField(Color color)
+            public ColorField(Color color, string label, Action chooseColor)
             {
                 Height = 31;
-                Padding = new Padding(33, 1, 6, 1);
+                var picker = Ui.Button("选色…", ButtonKind.Quiet);
+                picker.AccessibleName = "选择" + label;
+                picker.Size = new Size(68, 27);
+                picker.Location = new Point(Width - picker.Width - 2, 2);
+                picker.Anchor = AnchorStyles.Right;
+                picker.Click += delegate { chooseColor(); };
+                MouseClick += delegate(object sender, MouseEventArgs args)
+                {
+                    if (args.Button == MouseButtons.Left && args.X < Editor.Left) chooseColor();
+                };
                 Editor = new TextBox { BorderStyle = BorderStyle.None, MaxLength = 7, Text = TerminalAppearance.Hex(color),
                     BackColor = Ui.Field, ForeColor = Ui.Ink, Anchor = AnchorStyles.Left | AnchorStyles.Right };
                 Editor.Location = new Point(33, 7);
-                Editor.Width = Math.Max(20, Width - 40);
+                Editor.Width = Math.Max(20, picker.Left - Editor.Left - 5);
                 Editor.TextChanged += delegate { Invalidate(); };
                 Controls.Add(Editor);
+                Controls.Add(picker);
             }
 
             protected override void OnPaint(PaintEventArgs e)

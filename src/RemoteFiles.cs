@@ -52,7 +52,12 @@ namespace SuperTerm
             return this;
         }
 
-        public void CloseSftp() { if (sftpCache != null) sftpCache.Dispose(); }
+        public void CloseSftp()
+        {
+            var preparation = Interlocked.Exchange(ref jumpPreparation, null);
+            if (preparation != null) preparation.Abandon();
+            if (sftpCache != null) sftpCache.Dispose();
+        }
 
         public void ReconnectSftp(CancellationToken cancellation)
         {
@@ -95,6 +100,18 @@ namespace SuperTerm
             }
             if (protocol == NetworkProtocol.Scp && !browseScpOverSftp)
                 return ListScp(directory, cancellation);
+            if (jumpServerSftp)
+            {
+                try
+                {
+                    return ListPreparedJumpDirectory(directory, cancellation);
+                }
+                catch (SshException error)
+                {
+                    throw new IOException("无法通过现有 JumpServer 连接读取目标。请确认 SFTP 已开启，且当前账号有文件传输权限。 " +
+                        error.Message, error);
+                }
+            }
             using (var lease = OpenSftp(cancellation))
             using (cancellation.Register(lease.Interrupt))
             {
@@ -192,40 +209,22 @@ namespace SuperTerm
         public void Upload(string[] localPaths, string remoteDirectory, NetworkProtocol protocol, Action<long, long> progress,
             CancellationToken cancellationToken)
         {
+            Upload(localPaths, remoteDirectory, protocol, progress, cancellationToken, false);
+        }
+
+        public void Upload(string[] localPaths, string remoteDirectory, NetworkProtocol protocol, Action<long, long> progress,
+            CancellationToken cancellationToken, bool overwrite)
+        {
             cancellationToken.ThrowIfCancellationRequested();
             if (protocol == NetworkProtocol.Sftp)
             {
                 using (var lease = OpenSftp(cancellationToken))
                 {
                     var client = lease.Client;
-                    if (localPaths.Any(local => client.Exists(Join(remoteDirectory, Path.GetFileName(local)))))
+                    if (!overwrite && localPaths.Length > 1 && localPaths.Any(local => client.Exists(Join(remoteDirectory, Path.GetFileName(local)))))
                         throw new IOException("对端目录已有同名文件，请更换文件名或目标目录。");
                     foreach (string local in localPaths)
-                    {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        string target = Join(remoteDirectory, Path.GetFileName(local));
-                        string staging = UploadTemporaryPath(remoteDirectory);
-                        try
-                        {
-                            using (var stream = File.OpenRead(local))
-                            {
-                                long length = stream.Length;
-                                if (progress != null) progress(0, length);
-                                var report = progress == null ? null : new TransferProgress<UploadFileProgressReport>(
-                                    change => progress((long)change.TotalBytesUploaded, length));
-                                client.UploadFileAsync(stream, staging, false, report, cancellationToken).GetAwaiter().GetResult();
-                                if (progress != null) progress(length, length);
-                            }
-                            cancellationToken.ThrowIfCancellationRequested();
-                            client.RenameFile(staging, target);
-                        }
-                        catch
-                        {
-                            try { if (client.IsConnected && client.Exists(staging)) client.DeleteFile(staging); }
-                            catch (Exception) { /* A lost connection can leave the temporary name on the server. */ }
-                            throw;
-                        }
-                    }
+                        UploadSftpFile(client, local, remoteDirectory, progress, cancellationToken, overwrite ? (Func<string, bool>)(_ => true) : null);
                 }
                 return;
             }
@@ -280,9 +279,180 @@ namespace SuperTerm
             }
         }
 
-        private static string UploadTemporaryPath(string directory)
+        public RemoteDirectory ListUploadDestination(string directory, CancellationToken cancellation)
         {
-            return Join(directory, ".superterm-upload-" + Guid.NewGuid().ToString("N") + ".part");
+            if (jumpServerSftp) return List(null, NetworkProtocol.Sftp, cancellation);
+            using (var lease = OpenSftp(cancellation))
+            using (cancellation.Register(lease.Interrupt))
+            {
+                var client = lease.Client;
+                if (!String.IsNullOrEmpty(directory))
+                {
+                    string target = directory == "~" ? client.WorkingDirectory :
+                        directory.StartsWith("~/", StringComparison.Ordinal) ? Join(client.WorkingDirectory, directory.Substring(2)) : directory;
+                    try { return ListSftp(client, target); }
+                    catch (SftpPathNotFoundException) { }
+                    catch (SftpPermissionDeniedException) { }
+                }
+                return ListSftp(client, "/");
+            }
+        }
+
+        public bool UploadSftpFile(string local, string directory, Action<long, long> progress,
+            CancellationToken cancellation, Func<string, bool> confirmOverwrite)
+        {
+            using (var lease = OpenSftp(cancellation))
+                return UploadSftpFile(lease.Client, local, directory, progress, cancellation, confirmOverwrite);
+        }
+
+        private bool UploadSftpFile(SftpClient client, string local, string directory, Action<long, long> progress,
+            CancellationToken cancellation, Func<string, bool> confirmOverwrite)
+        {
+            cancellation.ThrowIfCancellationRequested();
+            string target = Join(directory, Path.GetFileName(local));
+            var original = FindSftpFile(client, target);
+            if (original != null && !ConfirmSftpOverwrite(original, target, confirmOverwrite)) return false;
+
+            // Koko installations may filter hidden files and restrict operations on their names.
+            string staging = UploadTemporaryPath(directory, jumpServerSftp);
+            bool published = false;
+            long length;
+            string phase = "写入临时文件";
+            try
+            {
+                using (var stream = new FileStream(local, FileMode.Open, FileAccess.Read, FileShare.Read, 65536,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan))
+                {
+                    length = stream.Length;
+                    if (progress != null) progress(0, length);
+                    bool uploaded = false;
+                    if (jumpServerSftp)
+                    {
+                        try { uploaded = JumpServerSftpTransfer.TryUpload(client, stream, staging, length, progress, cancellation).GetAwaiter().GetResult(); }
+                        catch (SftpException error)
+                        {
+                            if (!client.IsConnected || cancellation.IsCancellationRequested ||
+                                (error.StatusCode != StatusCode.OperationUnsupported && error.StatusCode != StatusCode.BadMessage)) throw;
+                            CleanupSftpUpload(client, staging);
+                            staging = UploadTemporaryPath(directory, true);
+                            stream.Position = 0;
+                        }
+                    }
+                    if (!uploaded)
+                    {
+                        var report = progress == null ? null : new TransferProgress<UploadFileProgressReport>(
+                            change => progress((long)change.TotalBytesUploaded, length));
+                        client.UploadFileAsync(stream, staging, false, report, cancellation).GetAwaiter().GetResult();
+                    }
+                }
+                phase = "保存为目标文件";
+                cancellation.ThrowIfCancellationRequested();
+                var existing = FindSftpFile(client, target);
+                if (existing != null && (original == null || existing.Length != original.Length ||
+                    existing.LastWriteTimeUtc != original.LastWriteTimeUtc) &&
+                    !ConfirmSftpOverwrite(existing, target, confirmOverwrite)) return false;
+                cancellation.ThrowIfCancellationRequested();
+                PublishSftpUpload(client, staging, target, existing, length);
+                published = true;
+                if (progress != null) progress(length, length);
+                return true;
+            }
+            catch (SftpException error)
+            {
+                if (!jumpServerSftp || !client.IsConnected || cancellation.IsCancellationRequested) throw;
+                throw new IOException("JumpServer 上传失败（" + phase + "） · " + target + "\r\n" + error.Message, error);
+            }
+            finally
+            {
+                if (!published) CleanupSftpUpload(client, staging);
+            }
+        }
+
+        private static void CleanupSftpUpload(SftpClient client, string staging)
+        {
+            try { if (client.IsConnected) client.DeleteFile(staging); }
+            catch (Exception) { /* A lost connection can leave the temporary name on the server. */ }
+        }
+
+        private static ISftpFile FindSftpFile(SftpClient client, string path)
+        {
+            try { return client.Get(path); }
+            catch (SftpPathNotFoundException) { return null; }
+        }
+
+        private static bool ConfirmSftpOverwrite(ISftpFile existing, string target, Func<string, bool> confirmOverwrite)
+        {
+            if (!existing.IsRegularFile || existing.IsSymbolicLink)
+                throw new IOException("同名项目不是普通文件，无法覆盖 · " + target);
+            if (confirmOverwrite == null)
+                throw new IOException("对端目录已有同名文件，请更换文件名或目标目录。");
+            return confirmOverwrite(target);
+        }
+
+        private void PublishSftpUpload(SftpClient client, string staging, string target, ISftpFile existing, long length)
+        {
+            if (existing == null)
+            {
+                RenameSftpUpload(client, staging, target, length);
+                return;
+            }
+            if (!existing.IsRegularFile || existing.IsSymbolicLink)
+                throw new IOException("同名项目不是普通文件，无法覆盖 · " + target);
+
+            // Some Koko versions acknowledge the POSIX extension without forwarding the rename.
+            if (!jumpServerSftp)
+            {
+                try { client.RenameFile(staging, target, true); return; }
+                catch (NotSupportedException) { }
+            }
+            string backup = staging + ".backup";
+            RenameSftpUpload(client, target, backup, existing.Length);
+            try { RenameSftpUpload(client, staging, target, length); }
+            catch
+            {
+                try { RenameSftpUpload(client, backup, target, existing.Length); }
+                catch (Exception restoreError)
+                {
+                    throw new IOException("覆盖失败，原文件保留在 " + backup, restoreError);
+                }
+                throw;
+            }
+            try { client.DeleteFile(backup); }
+            catch (Exception cleanupError)
+            {
+                throw new IOException("新文件已上传，原文件副本仍保留在 " + backup, cleanupError);
+            }
+        }
+
+        private void RenameSftpUpload(SftpClient client, string source, string target, long length)
+        {
+            SftpException responseError = null;
+            try { client.RenameFile(source, target); }
+            catch (SftpException error)
+            {
+                if (!jumpServerSftp || !client.IsConnected) throw;
+                responseError = error;
+            }
+            if (!jumpServerSftp) return;
+            var sourceExists = client.ExistsAsync(source);
+            var targetFile = FindSftpFileAsync(client, target);
+            System.Threading.Tasks.Task.WhenAll(sourceExists, targetFile).GetAwaiter().GetResult();
+            var published = targetFile.Result;
+            if (!sourceExists.Result && published != null && published.IsRegularFile && !published.IsSymbolicLink && published.Length == length)
+                return;
+            if (responseError != null) throw responseError;
+            throw new IOException("JumpServer 未确认目标文件已保存 · " + target);
+        }
+
+        private static async System.Threading.Tasks.Task<ISftpFile> FindSftpFileAsync(SftpClient client, string path)
+        {
+            try { return await client.GetAsync(path, CancellationToken.None).ConfigureAwait(false); }
+            catch (SftpPathNotFoundException) { return null; }
+        }
+
+        private static string UploadTemporaryPath(string directory, bool visible = false)
+        {
+            return Join(directory, (visible ? "superterm-upload-" : ".superterm-upload-") + Guid.NewGuid().ToString("N") + ".part");
         }
 
         public void Download(string path, Stream destination, NetworkProtocol protocol)
@@ -308,6 +478,9 @@ namespace SuperTerm
                 using (var lease = OpenSftp(cancellationToken))
                 {
                     var client = lease.Client;
+                    if (jumpServerSftp && jumpServerRoot != null && path.StartsWith(jumpServerRoot + "/", StringComparison.Ordinal) &&
+                        String.Equals(NormalizePath(path), path, StringComparison.Ordinal) &&
+                        JumpServerSftpTransfer.TryDownload(client, path, destination, progress, cancellationToken).GetAwaiter().GetResult()) return;
                     var report = progress == null ? null : new TransferProgress<DownloadFileProgressReport>(
                         change => progress((long)change.TotalBytesDownloaded, -1));
                     client.DownloadFileAsync(path, destination, report, cancellationToken).GetAwaiter().GetResult();

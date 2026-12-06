@@ -21,21 +21,30 @@ namespace SuperTerm
         private const string CommandHintsDisabled = "CommandHints=0";
         private const string StartMenuDisabled = "StartMenuShortcut=0";
         private const string CommandShortcutBarHidden = "CommandShortcutBar=0";
+        private const string QuickCommandBarHidden = "QuickCommandBar=0";
         private const string OpenConsoleHidden = "OpenConsoleButton=0";
         private const string MfaHidden = "MfaButton=0";
         private const string LocalDirectoryOption = "LocalTerminalDirectory=";
+        private const string OpenCaptureFolderDisabled = "OpenCaptureFolderAfterSave=0";
         public bool CollapseSessions;
+        public WindowTheme Theme = WindowTheme.System;
         public ToolbarVisibility Toolbar = ToolbarVisibility.Expanded;
         public bool RemoteInputUndo = true;
         public bool CommandHints = true;
         public bool AddToStartMenu = true;
         public bool HideCommandShortcutBar;
+        public bool HideQuickCommandBar;
         internal const int DefaultCommandShortcutsPerRow = 8;
         internal const int MaxCommandShortcutsPerRow = 20;
         public int CommandShortcutsPerRow = DefaultCommandShortcutsPerRow;
+        public bool ShowShortcutCommandContent = true;
         public bool HideOpenConsoleButton;
         public bool HideMfaButton;
+        public bool TerminalDropUpload = true;
         public string LocalTerminalDirectory = "";
+        public string RecordingDirectory = "";
+        public string TextExportDirectory = "";
+        public bool OpenCaptureFolderAfterSave = true;
         public int AutoReconnectAttempts = 3;
         public int AutoReconnectSeconds = 3;
         public int RecentConnectionCount = DefaultRecentConnectionCount;
@@ -57,17 +66,24 @@ namespace SuperTerm
                     string toolbar = lines[toolbarLine];
                     if (Enum.TryParse(toolbar, out mode) && Enum.IsDefined(typeof(ToolbarVisibility), mode)) result.Toolbar = mode;
                     var options = lines.Skip(toolbarLine + 1);
+                    result.Theme = (WindowTheme)ReadNumber(options, "WindowTheme=", 0, (int)WindowTheme.TransparentMonochrome, (int)WindowTheme.System);
                     // Earlier versions represented a saved unchecked option by omitting this line.
                     result.RemoteInputUndo = options.Contains(RemoteUndoEnabled);
                     result.CommandHints = !options.Contains(CommandHintsDisabled);
                     result.AddToStartMenu = !options.Contains(StartMenuDisabled);
                     result.HideCommandShortcutBar = options.Contains(CommandShortcutBarHidden);
+                    result.HideQuickCommandBar = options.Contains(QuickCommandBarHidden);
                     result.CommandShortcutsPerRow = ReadNumber(options, "CommandShortcutsPerRow=", 0,
                         MaxCommandShortcutsPerRow, DefaultCommandShortcutsPerRow);
+                    result.ShowShortcutCommandContent = !options.Contains("ShortcutCommandContent=0");
                     result.HideOpenConsoleButton = options.Contains(OpenConsoleHidden);
                     result.HideMfaButton = options.Contains(MfaHidden);
+                    result.TerminalDropUpload = !options.Contains("TerminalDropUpload=0");
                     var directory = options.FirstOrDefault(line => line.StartsWith(LocalDirectoryOption, StringComparison.Ordinal));
                     if (directory != null) result.LocalTerminalDirectory = directory.Substring(LocalDirectoryOption.Length);
+                    result.RecordingDirectory = ReadDirectory(options, "RecordingDirectory=");
+                    result.TextExportDirectory = ReadDirectory(options, "TextExportDirectory=");
+                    result.OpenCaptureFolderAfterSave = !options.Contains(OpenCaptureFolderDisabled);
                     result.AutoReconnectAttempts = ReadNumber(options, "AutoReconnectAttempts=", 0, 10, 3);
                     result.AutoReconnectSeconds = ReadNumber(options, "AutoReconnectSeconds=", 1, 30, 3);
                     result.RecentConnectionCount = ReadNumber(options, "RecentConnectionCount=", 0,
@@ -88,6 +104,30 @@ namespace SuperTerm
             int value;
             return option != null && Int32.TryParse(option.Substring(prefix.Length), NumberStyles.None,
                 CultureInfo.InvariantCulture, out value) && value >= minimum && value <= maximum ? value : fallback;
+        }
+
+        private static string ReadDirectory(System.Collections.Generic.IEnumerable<string> options, string prefix)
+        {
+            var option = options.FirstOrDefault(line => line.StartsWith(prefix, StringComparison.Ordinal));
+            return option == null ? "" : option.Substring(prefix.Length);
+        }
+
+        internal static bool TryCaptureDirectory(string value, out string directory)
+        {
+            string trimmed = value.Trim().Trim('"');
+            if (!trimmed.StartsWith(@"\\", StringComparison.Ordinal))
+                return TryLocalTerminalDirectory(value, out directory);
+            directory = "";
+            if (trimmed.Any(Char.IsControl)) return false;
+            try
+            {
+                if (!Directory.Exists(trimmed)) return false;
+                directory = Path.GetFullPath(trimmed);
+                return true;
+            }
+            catch (ArgumentException) { return false; }
+            catch (NotSupportedException) { return false; }
+            catch (IOException) { return false; }
         }
 
         internal static bool TryLocalTerminalDirectory(string value, out string directory)
@@ -119,14 +159,21 @@ namespace SuperTerm
                 {
                     writer.WriteLine(CollapseSessions ? "1" : "0");
                     writer.WriteLine(Toolbar);
+                    writer.WriteLine("WindowTheme=" + ((int)Theme).ToString(CultureInfo.InvariantCulture));
                     if (RemoteInputUndo) writer.WriteLine(RemoteUndoEnabled);
                     if (!CommandHints) writer.WriteLine(CommandHintsDisabled);
                     if (!AddToStartMenu) writer.WriteLine(StartMenuDisabled);
                     if (HideCommandShortcutBar) writer.WriteLine(CommandShortcutBarHidden);
+                    if (HideQuickCommandBar) writer.WriteLine(QuickCommandBarHidden);
                     writer.WriteLine("CommandShortcutsPerRow=" + CommandShortcutsPerRow.ToString(CultureInfo.InvariantCulture));
+                    if (!ShowShortcutCommandContent) writer.WriteLine("ShortcutCommandContent=0");
                     if (HideOpenConsoleButton) writer.WriteLine(OpenConsoleHidden);
                     if (HideMfaButton) writer.WriteLine(MfaHidden);
+                    if (!TerminalDropUpload) writer.WriteLine("TerminalDropUpload=0");
                     if (LocalTerminalDirectory.Length != 0) writer.WriteLine(LocalDirectoryOption + LocalTerminalDirectory);
+                    if (RecordingDirectory.Length != 0) writer.WriteLine("RecordingDirectory=" + RecordingDirectory);
+                    if (TextExportDirectory.Length != 0) writer.WriteLine("TextExportDirectory=" + TextExportDirectory);
+                    if (!OpenCaptureFolderAfterSave) writer.WriteLine(OpenCaptureFolderDisabled);
                     writer.WriteLine("AutoReconnectAttempts=" + AutoReconnectAttempts.ToString(CultureInfo.InvariantCulture));
                     writer.WriteLine("AutoReconnectSeconds=" + AutoReconnectSeconds.ToString(CultureInfo.InvariantCulture));
                     writer.WriteLine("RecentConnectionCount=" + RecentConnectionCount.ToString(CultureInfo.InvariantCulture));
@@ -230,15 +277,19 @@ namespace SuperTerm
             preferences.Save();
             var appearance = TerminalAppearance.Load();
             bool appearanceChanged = appearance.ApplyEdits(originalAppearance, dialog.Appearance);
-            if (appearanceChanged) appearance.Save();
+            if (appearanceChanged) appearance.Save(saveTransparency: true);
+            Ui.ApplyWindowTheme(preferences.Theme);
+            ThemeWindow.RefreshTerminalTransparency();
             foreach (var window in Application.OpenForms.OfType<MainWindow>().ToArray())
             {
                 if (window.closing) continue;
                 window.commandHintsEnabled = preferences.CommandHints;
+                window.terminalDropUploadEnabled = preferences.TerminalDropUpload;
                 window.hideCommandShortcutBar = preferences.HideCommandShortcutBar;
                 window.UpdateCommandShortcutVisibility(window.Active);
                 window.updateQuickHintVisibility();
                 window.setOpenConsoleHidden(preferences.HideOpenConsoleButton);
+                window.setQuickCommandHidden(preferences.HideQuickCommandBar);
                 window.setMfaHidden(preferences.HideMfaButton);
                 window.ApplyRecentConnectionCount(preferences.RecentConnectionCount);
                 if (before.CollapseSessions != preferences.CollapseSessions)
@@ -316,10 +367,11 @@ namespace SuperTerm
             const int optionHeight = 46, optionPadding = 6;
             const int terminalDirectoryRow = 6, terminalDirectoryHeight = 72;
             const int commandHelpRow = 11, commandHelpHeight = 132;
-            const int reconnectRow = 13, reconnectRowHeight = 62;
-            int[] rowHeights = { optionHeight, optionHeight, optionHeight, optionHeight, optionHeight, 74,
+            const int reconnectRow = 14, reconnectRowHeight = 62;
+            int[] rowHeights = { optionHeight, optionHeight, optionHeight, 85, optionHeight, 104,
                 terminalDirectoryHeight, optionHeight, optionHeight, optionHeight, optionHeight, commandHelpHeight,
-                optionHeight, reconnectRowHeight, optionHeight, optionHeight, optionHeight, optionHeight, optionHeight, optionHeight };
+                optionHeight, optionHeight, reconnectRowHeight, optionHeight, optionHeight, optionHeight, optionHeight, optionHeight, optionHeight,
+                terminalDirectoryHeight, terminalDirectoryHeight, optionHeight };
             var options = new Panel { Dock = DockStyle.Fill, AutoScroll = true, Margin = Padding.Empty };
             var layout = new TableLayoutPanel { Dock = DockStyle.Top, ColumnCount = 2, RowCount = rowHeights.Length,
                 Height = rowHeights.Sum() + 2 * optionPadding, Margin = Padding.Empty,
@@ -364,11 +416,22 @@ namespace SuperTerm
                 using (var dialog = new AppearanceWindow(Appearance))
                     if (dialog.ShowDialog(this) == DialogResult.OK) Appearance = dialog.Appearance;
             };
+            var windowTheme = Ui.Choice("跟随 Windows 系统", "浅色", "深色", "雾蓝 · Mist Blue", "青玉 · Jade Glass",
+                "极简黑白", "黑白磨砂", "黑白透明");
+            windowTheme.SelectedIndex = (int)preferences.Theme;
+            var appearanceOptions = new TableLayoutPanel { Height = 78, ColumnCount = 1, RowCount = 2 };
+            appearanceOptions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            appearanceOptions.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            appearanceOptions.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
+            windowTheme.Anchor = style.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            windowTheme.AccessibleName = "窗口颜色主题";
+            appearanceOptions.Controls.Add(windowTheme, 0, 0);
+            appearanceOptions.Controls.Add(style, 0, 1);
             var startup = Check("登录 Windows 时启动 " + Program.DisplayName, startAtLogin);
             var startMenu = Check("添加到开始菜单", preferences.AddToStartMenu);
             var undo = Check("本地终端启用 Ctrl+Z 输入撤销", preferences.RemoteInputUndo);
             var hints = new ToolTip { AutoPopDelay = 20000, InitialDelay = 400, ReshowDelay = 120 };
-            hints.SetToolTip(undo, "适用于支持 Ctrl+_ 的远端行编辑器，例如 Bash / Readline。关闭时 Ctrl+Z 使用终端原有行为。");
+            hints.SetToolTip(undo, "在支持的本地命令提示符撤销最近输入。SSH、Telnet 和串口会把 Ctrl+Z 交给远端应用。");
             hints.SetToolTip(startMenu, "开启后可在 Windows 搜索中找到 SuperTerm。取消勾选并应用即可移除快捷方式。");
             Disposed += delegate { hints.Dispose(); };
             var commandHints = Check("显示快速命令及终端命令提示", preferences.CommandHints);
@@ -402,16 +465,19 @@ namespace SuperTerm
             SettingsWindow.AddRow(layout, 0, "会话栏", sessions);
             SettingsWindow.AddRow(layout, 1, "终端工具栏", toolbar);
             SettingsWindow.AddRow(layout, 2, "字体大小", size);
-            SettingsWindow.AddRow(layout, 3, "终端外观", style);
+            SettingsWindow.AddRow(layout, 3, "窗口主题与终端外观", appearanceOptions);
             SettingsWindow.AddRow(layout, 4, "高亮显示", highlights);
             var hideOpenConsole = Check("隐藏「打开 Console」按钮", preferences.HideOpenConsoleButton);
+            var hideQuickCommand = Check("隐藏顶部快速命令栏", preferences.HideQuickCommandBar);
+            hideOpenConsole.Enabled = !hideQuickCommand.Checked;
+            hideQuickCommand.CheckedChanged += delegate { hideOpenConsole.Enabled = !hideQuickCommand.Checked; };
             var hideMfa = Check("隐藏 MFA 功能", preferences.HideMfaButton);
-            var mainActions = new TableLayoutPanel { Height = 66, ColumnCount = 1, RowCount = 2 };
+            var mainActions = new TableLayoutPanel { Height = 96, ColumnCount = 1, RowCount = 3 };
             mainActions.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            mainActions.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-            mainActions.RowStyles.Add(new RowStyle(SizeType.Percent, 50));
-            mainActions.Controls.Add(hideOpenConsole, 0, 0);
-            mainActions.Controls.Add(hideMfa, 0, 1);
+            for (int row = 0; row < 3; row++) mainActions.RowStyles.Add(new RowStyle(SizeType.Percent, 100F / 3));
+            mainActions.Controls.Add(hideQuickCommand, 0, 0);
+            mainActions.Controls.Add(hideOpenConsole, 0, 1);
+            mainActions.Controls.Add(hideMfa, 0, 2);
             SettingsWindow.AddRow(layout, 5, "主界面按钮", mainActions);
 
             var terminalDirectory = new CommandTextBox { Text = preferences.LocalTerminalDirectory, AccessibleName = "本地终端默认目录" };
@@ -459,7 +525,9 @@ namespace SuperTerm
             SettingsWindow.AddRow(layout, 8, "快捷命令栏", hideShortcuts);
             SettingsWindow.AddRow(layout, 9, "命令提示", hintControls);
             SettingsWindow.AddRow(layout, 10, "快捷键", undo);
-            SettingsWindow.AddRow(layout, 12, "SSH 密钥", manageKeys);
+            var dropUpload = Check("将本地文件拖到 SSH 终端上传", preferences.TerminalDropUpload);
+            SettingsWindow.AddRow(layout, 12, "拖拽上传", dropUpload);
+            SettingsWindow.AddRow(layout, 13, "SSH 密钥", manageKeys);
             var reconnectAttempts = Ui.Choice(Enumerable.Range(0, 11).Select(value => (object)(value == 0 ? "关闭" : "最多 " + value + " 次")).ToArray());
             var reconnectDelay = Ui.Choice(Enumerable.Range(1, 30).Select(value => (object)("间隔 " + value + " 秒")).ToArray());
             reconnectAttempts.MaxDropDownItems = reconnectDelay.MaxDropDownItems = 11;
@@ -495,14 +563,14 @@ namespace SuperTerm
             recentField.RowStyles.Add(new RowStyle(SizeType.Absolute, 42));
             recentField.Controls.Add(recentCount, 0, 0);
             recentField.Controls.Add(recentHint, 1, 0);
-            SettingsWindow.AddRow(layout, 14, "最近连接显示条数", recentField);
+            SettingsWindow.AddRow(layout, 15, "最近连接显示条数", recentField);
             recentCount.TextChanged += delegate
             {
                 recentHint.Text = recentCountHelp;
                 recentHint.ForeColor = Ui.Muted;
             };
-            SettingsWindow.AddRow(layout, 15, "Windows 搜索", startMenu);
-            SettingsWindow.AddRow(layout, 16, "开机自启", startup);
+            SettingsWindow.AddRow(layout, 16, "Windows 搜索", startMenu);
+            SettingsWindow.AddRow(layout, 17, "开机自启", startup);
             var openData = Ui.Button("打开数据目录", ButtonKind.Secondary, Glyph.Folder);
             openData.Height = 31;
             hints.SetToolTip(openData, ProfileStore.DataDirectory);
@@ -518,17 +586,21 @@ namespace SuperTerm
                     MessageBox.Show(this, "无法打开数据目录。\r\n" + error.Message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
                 }
             };
-            SettingsWindow.AddRow(layout, 17, "程序数据", openData);
+            SettingsWindow.AddRow(layout, 18, "程序数据", openData);
             var shell = Ui.Choice(Enum.GetValues(typeof(LocalShell)).Cast<LocalShell>()
                 .Select(value => (object)LocalTerminal.ShellName(value)).ToArray());
             shell.SelectedIndex = (int)preferences.DefaultShell;
-            SettingsWindow.AddRow(layout, 18, "默认本地 Shell", shell);
+            SettingsWindow.AddRow(layout, 19, "默认本地 Shell", shell);
             var scrollback = new TextBox { Text = preferences.ScrollbackLines.ToString(CultureInfo.InvariantCulture),
                 AccessibleName = "回滚行数", TextAlign = HorizontalAlignment.Center };
-            SettingsWindow.AddRow(layout, 19, "回滚行数（0–20000）", new DialogField(scrollback));
+            SettingsWindow.AddRow(layout, 20, "回滚行数（0–20000）", new DialogField(scrollback));
 
-            var sections = new[] { "界面与外观", "终端操作", "连接", "Windows", "本地与回滚", "使用说明" };
-            int[] starts = { 0, 6, 12, 15, 18, rowHeights.Length, rowHeights.Length };
+            var recordingDirectory = AddCaptureDirectory(layout, 21, "录制保存目录", preferences.RecordingDirectory);
+            var textExportDirectory = AddCaptureDirectory(layout, 22, "TXT 导出目录", preferences.TextExportDirectory);
+            var openCaptureFolder = Check("保存后打开目录", preferences.OpenCaptureFolderAfterSave);
+            SettingsWindow.AddRow(layout, 23, "保存完成", openCaptureFolder);
+            var sections = new[] { "界面与外观", "终端操作", "连接", "Windows", "本地与回滚", "录制与导出", "使用说明" };
+            int[] starts = { 0, 6, 12, 16, 19, 21, rowHeights.Length, rowHeights.Length };
             bool commandHelpExpanded = false;
             var sectionButtons = new ThemeButton[sections.Length];
             Action<int> selectSection = index =>
@@ -626,13 +698,32 @@ namespace SuperTerm
                     terminalDirectory.Focus();
                     return;
                 }
+                string recordingPath = preferences.RecordingDirectory, textPath = preferences.TextExportDirectory;
+                var invalidPath = recordingDirectory.Text != recordingPath &&
+                    !AppPreferences.TryCaptureDirectory(recordingDirectory.Text, out recordingPath) ? recordingDirectory :
+                    textExportDirectory.Text != textPath &&
+                    !AppPreferences.TryCaptureDirectory(textExportDirectory.Text, out textPath) ? textExportDirectory : null;
+                if (invalidPath != null)
+                {
+                    selectSection(5);
+                    MessageBox.Show(this, "请选择可访问的保存目录，或清空该设置。", Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    invalidPath.Focus();
+                    return;
+                }
+                var shortcutPreferences = AppPreferences.Load();
                 Preferences = new AppPreferences { CollapseSessions = sessions.Checked,
+                    Theme = (WindowTheme)windowTheme.SelectedIndex,
                     Toolbar = (ToolbarVisibility)toolbar.SelectedIndex, RemoteInputUndo = undo.Checked, CommandHints = commandHints.Checked,
                     AddToStartMenu = startMenu.Checked, HideCommandShortcutBar = hideShortcuts.Checked,
-                    CommandShortcutsPerRow = AppPreferences.Load().CommandShortcutsPerRow,
+                    CommandShortcutsPerRow = shortcutPreferences.CommandShortcutsPerRow,
+                    ShowShortcutCommandContent = shortcutPreferences.ShowShortcutCommandContent,
                     HideOpenConsoleButton = hideOpenConsole.Checked,
+                    HideQuickCommandBar = hideQuickCommand.Checked,
                     HideMfaButton = hideMfa.Checked,
+                    TerminalDropUpload = dropUpload.Checked,
                     LocalTerminalDirectory = directory,
+                    RecordingDirectory = recordingPath, TextExportDirectory = textPath,
+                    OpenCaptureFolderAfterSave = openCaptureFolder.Checked,
                     AutoReconnectAttempts = reconnectAttempts.SelectedIndex,
                     AutoReconnectSeconds = reconnectDelay.SelectedIndex + 1,
                     RecentConnectionCount = historyCount, DefaultShell = (LocalShell)shell.SelectedIndex,
@@ -665,6 +756,37 @@ namespace SuperTerm
             };
             AcceptButton = accept;
             CancelButton = cancel;
+        }
+
+        private CommandTextBox AddCaptureDirectory(TableLayoutPanel layout, int row, string label, string value)
+        {
+            var path = new CommandTextBox { Text = value, AccessibleName = label };
+            path.SetPlaceholder("留空时每次选择保存位置");
+            var field = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 2,
+                Margin = new Padding(3, 0, 3, 0) };
+            field.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            field.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 91));
+            field.RowStyles.Add(new RowStyle(SizeType.Absolute, 43));
+            field.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            field.Controls.Add(new DialogField(path) { Margin = new Padding(0, 0, 8, 0) }, 0, 0);
+            var browse = Ui.Button("浏览…", ButtonKind.Secondary, Glyph.Folder);
+            browse.AccessibleName = "浏览" + label;
+            browse.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            browse.Height = 33;
+            browse.Margin = Padding.Empty;
+            browse.Click += delegate
+            {
+                string selected;
+                AppPreferences.TryCaptureDirectory(path.Text, out selected);
+                using (var dialog = new FolderBrowserDialog { Description = "选择" + label, SelectedPath = selected, ShowNewFolderButton = true })
+                    if (dialog.ShowDialog(this) == DialogResult.OK) path.Text = dialog.SelectedPath;
+            };
+            field.Controls.Add(browse, 1, 0);
+            var hint = Ui.Label("填写后自动保存。清空路径可恢复位置选择。", Ui.Muted);
+            field.Controls.Add(hint, 0, 1);
+            field.SetColumnSpan(hint, 2);
+            SettingsWindow.AddRow(layout, row, label, field);
+            return path;
         }
 
         private static ThemeCheck Check(string text, bool value)

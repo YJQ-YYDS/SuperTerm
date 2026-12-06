@@ -57,7 +57,10 @@ namespace SuperTerm
                         byte[] bytes = ReadEntry(zip, metadata, MetadataLimit);
                         using (var buffer = new MemoryStream(bytes, false)) archive.Catalog = SessionCatalogStore.Read(buffer, bytes.Length);
                         foreach (var profile in archive.Catalog.Sessions)
+                        {
                             profile.ProtectedPassword = profile.ProtectedKeyPassphrase = null;
+                            profile.ClearMfaBinding();
+                        }
                         if (secrets != null)
                         {
                             if (metadata.AESKeySize == 0 || secrets.AESKeySize == 0)

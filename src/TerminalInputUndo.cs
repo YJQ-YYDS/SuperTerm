@@ -16,6 +16,8 @@ namespace SuperTerm
         private static readonly Regex Linux = new Regex(@"\A(?:\[[^\]]+\]|[\w.-]+(?:@[^\s:]+)?(?::[^#$%\r\n]*)?|[~/][^#$%\r\n]*)?[$#%] ?");
         private static readonly Regex Network = new Regex(@"\A(?:[\w./:@-]+(?:\([\w./-]+\))?[>#]|[<\[][\w./:-]+[>\]]) ?\z");
         private static readonly Regex PowerShell = new Regex(@"\APS (?:[A-Za-z]:\\|\\\\)[^<>]*> ?\z");
+        private static readonly Regex PosixDirectory = new Regex(
+            @"\A[^@\s:]+@[^\s:]+:(?<path>/[^\r\n]*|~(?:/[^\r\n]*)?)[#$%] ?\z");
         private static readonly Regex Sensitive = new Regex(
             @"(?:password|passphrase|密码|口令|verification\s+code|验证码|one.time\s+code|\b(?:otp|pin)\b)[^:\r\n：]{0,96}[:：?？]\s*\z",
             RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -65,6 +67,7 @@ namespace SuperTerm
 
         public static bool IsPrompt(string text)
         {
+            if (PowerShell.IsMatch(text)) return true;
             var match = Windows.Match(text);
             if (!match.Success) match = Linux.Match(text);
             return match.Success && match.Length == text.Length;
@@ -77,7 +80,14 @@ namespace SuperTerm
             for (int column = buffer.X; column < line.Length; column++)
                 if (line[column].Trailing || !String.IsNullOrWhiteSpace(line[column].Text)) return false;
             string text = ReadBeforeCursor(line, buffer.X).TrimStart();
-            return !Sensitive.IsMatch(text) && (IsPrompt(text) || PowerShell.IsMatch(text) || Network.IsMatch(text));
+            return !Sensitive.IsMatch(text) && (IsPrompt(text) || Network.IsMatch(text));
+        }
+
+        public static string WorkingDirectory(TerminalBuffer buffer)
+        {
+            if (!IsCleanShellPrompt(buffer)) return null;
+            var match = PosixDirectory.Match(PromptText(buffer));
+            return match.Success ? match.Groups["path"].Value : buffer.ReportedWorkingDirectory;
         }
 
         public static bool IsCleanPosixPrompt(TerminalBuffer buffer)
@@ -105,6 +115,15 @@ namespace SuperTerm
         private bool undoRequested;
 
         public TerminalInputUndo(TerminalBuffer buffer) { this.buffer = buffer; }
+
+        public bool CanUndo
+        {
+            get
+            {
+                if (edits.Count == 0 || undoRequested || beforeUndo != null || !CanReadPrompt()) return false;
+                return ReadLine(buffer.GetRow(buffer.HistoryCount + buffer.Y)) == expected;
+            }
+        }
 
         public void Clear()
         {

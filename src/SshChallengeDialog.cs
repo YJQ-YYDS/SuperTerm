@@ -9,13 +9,17 @@ namespace SuperTerm
 {
     internal sealed class SshChallengeDialog : ThemeWindow
     {
-        public SshChallengeDialog(string endpoint, AuthenticationPromptEventArgs challenge, CancellationToken cancellationToken) : base(false)
+        public SshChallengeDialog(string endpoint, AuthenticationPromptEventArgs challenge, CancellationToken cancellationToken)
+            : this(endpoint, challenge, cancellationToken, null) { }
+
+        public SshChallengeDialog(string endpoint, AuthenticationPromptEventArgs challenge, CancellationToken cancellationToken,
+            string mfaNotice) : base(false)
         {
             Text = "SSH 交互认证";
             StartPosition = FormStartPosition.CenterParent;
             ShowInTaskbar = false;
             var prompts = challenge.Prompts.ToArray();
-            ClientSize = new Size(555, Math.Min(500, 154 + prompts.Length * 72));
+            ClientSize = new Size(555, Math.Min(500, 154 + prompts.Length * 72 + (mfaNotice == null ? 0 : 42)));
 
             var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 4,
                 Padding = new Padding(16, 0, 16, 8) };
@@ -33,6 +37,12 @@ namespace SuperTerm
             var fields = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
                 WrapContents = false, AutoScroll = true, Padding = new Padding(0, 0, 8, 0) };
             layout.Controls.Add(fields, 0, 2);
+            if (mfaNotice != null)
+            {
+                var notice = PromptLabel(mfaNotice);
+                notice.ForeColor = Ui.Red;
+                fields.Controls.Add(notice);
+            }
             if (!String.IsNullOrWhiteSpace(challenge.Instruction))
                 fields.Controls.Add(PromptLabel(challenge.Instruction));
             var responses = new TextBox[prompts.Length];

@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
-using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -49,6 +48,7 @@ namespace SuperTerm
             AddSessionIcon(Glyph.SecureTransfer, ColorTranslator.FromHtml("#247985"));
             AddSessionIcon(Glyph.FileTransfer, ColorTranslator.FromHtml("#9C6A15"));
             AddSessionIcon(Glyph.File, ColorTranslator.FromHtml("#495D78"));
+            AddSessionIcon(Glyph.Desktop, ColorTranslator.FromHtml("#5247A0"));
             sessions.ImageList = sessionIcons;
             sessions.AfterExpand += delegate(object sender, TreeViewEventArgs e) { SetFolderIcon(e.Node, 1); };
             sessions.AfterCollapse += delegate(object sender, TreeViewEventArgs e) { SetFolderIcon(e.Node, 0); };
@@ -226,6 +226,7 @@ namespace SuperTerm
             return String.Join("\u001f", item.Id, item.Folder, item.Name, item.IsSerial, item.Protocol, item.Host, item.Port, item.User, item.FtpAnonymous,
                 item.TelnetEncodingName,
                 item.KeyPath, item.KeyWithoutPassphrase, item.KeyboardInteractive, item.SkipHostKeyPrompt,
+                item.MfaAccountId, item.MfaHostFingerprint,
                 item.ProtectedKeyPassphrase == null ? "" : Convert.ToBase64String(item.ProtectedKeyPassphrase),
                 item.ProtectedPassword == null ? "" : Convert.ToBase64String(item.ProtectedPassword),
                 item.ComPort, item.Serial == null ? "" : String.Join(",", item.Serial.Baud, item.Serial.DataBits, item.Serial.Parity,
@@ -364,6 +365,8 @@ namespace SuperTerm
                 MenuItem(menu, "编辑", delegate { Edit(profile); });
                 MenuItem(menu, "移动到目录…", delegate { ChooseMoveFolder(profile); });
                 MenuItem(menu, "导出会话…", Export);
+                if (!profile.IsSerial && profile.Protocol == NetworkProtocol.Rdp)
+                    MenuItem(menu, "导出 Windows 远程桌面 (.rdp)…", () => ExportRdp(profile));
                 MenuItem(menu, "删除", delegate { DeleteSession(profile); });
             }
             else
@@ -371,6 +374,7 @@ namespace SuperTerm
                 string folder = node == null ? "" : (string)node.Tag;
                 MenuItem(menu, "新建会话", delegate { Edit(new SessionProfile { Folder = folder }); });
                 MenuItem(menu, "新建目录", delegate { CreateFolder(folder); });
+                if (folder.Length != 0) MenuItem(menu, "重命名目录…", () => RenameFolder(folder));
                 if (node != null) MenuItem(menu, folder.Length == 0 ? "导出会话…" : "导出目录…", Export);
                 if (folder.Length != 0) MenuItem(menu, "删除目录…", () => DeleteFolder(folder));
             }
@@ -456,6 +460,33 @@ namespace SuperTerm
             catch (Exception error) { Warn(error.Message); }
         }
 
+        private void RenameFolder(string folder)
+        {
+            using (var name = new TextBox { Text = SessionCatalog.Leaf(folder), MaxLength = 80, AccessibleName = "目录名称" })
+            using (var dialog = new FolderDialog("重命名目录", folder, name, "保存"))
+            {
+                dialog.Shown += delegate { name.SelectAll(); };
+                dialog.Submit = delegate
+                {
+                    try
+                    {
+                        string destination = null;
+                        var catalog = store.Update(data => { destination = data.RenameFolder(folder, name.Text.Trim()); });
+                        ShowCatalog(catalog, null, destination, folder);
+                        catalogFingerprint = CatalogFingerprint(catalog);
+                        status.Text = "目录已重命名为「" + SessionCatalog.Leaf(destination) + "」";
+                        return true;
+                    }
+                    catch (Exception error)
+                    {
+                        dialog.ShowError(error.Message);
+                        return false;
+                    }
+                };
+                dialog.ShowDialog(this);
+            }
+        }
+
         private void MoveFolder(string folder, FolderDrop target)
         {
             try
@@ -539,7 +570,7 @@ namespace SuperTerm
                         if (secret.ShowDialog(this) != DialogResult.OK) return;
                         password = secret.Password;
                     }
-                string timestamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss", CultureInfo.InvariantCulture);
+                string timestamp = Program.ExportTimestamp();
                 string extension = ExternalSessionExport.Extension(format);
                 string destination = format == SessionExportFormat.SecureCrt ? "SecureCRT" : format.ToString();
                 using (var dialog = new SaveFileDialog { Filter = destination + " 会话文件 (*." + extension + ")|*." + extension,
@@ -567,6 +598,23 @@ namespace SuperTerm
             finally { exchangingSessions = false; }
         }
 
+        private void ExportRdp(SessionProfile profile)
+        {
+            string name = String.Join("_", profile.Name.Split(Path.GetInvalidFileNameChars())).Trim(' ', '.');
+            if (name.Length == 0) name = "Remote Desktop";
+            using (var dialog = new SaveFileDialog { Filter = "Windows 远程桌面 (*.rdp)|*.rdp", DefaultExt = "rdp",
+                FileName = name + "_" + Program.ExportTimestamp() + ".rdp", RestoreDirectory = true, OverwritePrompt = true })
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    ProfileStore.WriteAtomically(dialog.FileName, stream => WindowsRemoteDesktop.Write(stream, profile, ""));
+                    status.Text = "已导出 RDP 会话";
+                }
+                catch (Exception error) { Warn(error.Message); }
+            }
+        }
+
         private async void Import()
         {
             if (exchangingSessions) return;
@@ -574,9 +622,10 @@ namespace SuperTerm
             try
             {
                 string path;
-                using (var dialog = new OpenFileDialog { Filter = "支持的会话文件|*.zip;*.xts;*.xsh;*.xml;*.mxtsessions;*.mobaconf|" +
+                using (var dialog = new OpenFileDialog { Filter = "支持的会话文件|*.zip;*.xts;*.xsh;*.xml;*.mxtsessions;*.mobaconf;*.rdp|" +
                     Program.DisplayName + " 会话包 (*.zip)|*.zip|Xshell 备份或会话 (*.xts;*.xsh)|*.xts;*.xsh|" +
-                    "SecureCRT 导出 (*.xml)|*.xml|MobaXterm 导出 (*.mxtsessions;*.mobaconf)|*.mxtsessions;*.mobaconf",
+                    "SecureCRT 导出 (*.xml)|*.xml|MobaXterm 导出 (*.mxtsessions;*.mobaconf)|*.mxtsessions;*.mobaconf|" +
+                    "Windows 远程桌面 (*.rdp)|*.rdp",
                     Title = "选择要导入的会话包", CheckFileExists = true, RestoreDirectory = true })
                 {
                     if (dialog.ShowDialog(this) != DialogResult.OK) return;
@@ -634,6 +683,8 @@ namespace SuperTerm
             string extension = Path.GetExtension(path);
             if (new[] { ".xml", ".mxtsessions", ".mobaconf" }.Contains(extension, StringComparer.OrdinalIgnoreCase))
                 return await Task.Run(() => ExternalSessionImport.Read(stream, extension));
+            if (extension.Equals(".rdp", StringComparison.OrdinalIgnoreCase))
+                return await Task.Run(() => WindowsRemoteDesktop.Read(stream, Path.GetFileNameWithoutExtension(path)));
             bool single = extension.Equals(".xsh", StringComparison.OrdinalIgnoreCase);
             bool xshell = single || extension.Equals(".xts", StringComparison.OrdinalIgnoreCase);
             Func<string, SessionArchive> read = password => xshell ? XshellSessionImport.Read(stream, path, password) :
@@ -660,6 +711,50 @@ namespace SuperTerm
     {
         public Action<TreeNode> ToggleSessionSelection;
         private bool togglingSelection;
+
+        public SessionTreeView()
+        {
+            DrawMode = TreeViewDrawMode.OwnerDrawText;
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            const int setExtendedStyle = 0x112c, doubleBuffer = 0x0004;
+            SendTreeMessage(Handle, setExtendedStyle, new IntPtr(doubleBuffer), new IntPtr(doubleBuffer));
+        }
+
+        protected override void OnDrawNode(DrawTreeNodeEventArgs e)
+        {
+            if (!e.Node.IsSelected || SystemInformation.HighContrast)
+            {
+                e.DrawDefault = true;
+                return;
+            }
+            var bounds = Rectangle.Intersect(e.Bounds, ClientRectangle);
+            if (bounds.IsEmpty) return;
+            using (var fill = new SolidBrush(Focused ? Ui.SelectedHover : Ui.SelectedFill))
+                e.Graphics.FillRectangle(fill, bounds);
+            var font = e.Node.NodeFont ?? Font;
+            bounds.X += 2;
+            bounds.Width -= 2;
+            if (bounds.Width > 0)
+                TextRenderer.DrawText(e.Graphics, e.Node.Text, font, bounds, Ui.Ink, Ui.TextFlags);
+            if (Focused && ShowFocusCues && (e.State & TreeNodeStates.Focused) != 0)
+                ControlPaint.DrawFocusRectangle(e.Graphics, e.Bounds, Ui.Ink, Ui.SelectedHover);
+        }
+
+        protected override void OnGotFocus(EventArgs e)
+        {
+            base.OnGotFocus(e);
+            if (SelectedNode != null) Invalidate(SelectedNode.Bounds);
+        }
+
+        protected override void OnLostFocus(EventArgs e)
+        {
+            base.OnLostFocus(e);
+            if (SelectedNode != null) Invalidate(SelectedNode.Bounds);
+        }
 
         protected override void WndProc(ref Message message)
         {
@@ -688,11 +783,11 @@ namespace SuperTerm
         public void ShowInsertion(TreeNode node, bool after)
         {
             if (IsHandleCreated)
-                SetInsertMark(Handle, 0x111a, after ? new IntPtr(1) : IntPtr.Zero, node == null ? IntPtr.Zero : node.Handle);
+                SendTreeMessage(Handle, 0x111a, after ? new IntPtr(1) : IntPtr.Zero, node == null ? IntPtr.Zero : node.Handle);
         }
 
         [DllImport("user32.dll", EntryPoint = "SendMessageW")]
-        private static extern IntPtr SetInsertMark(IntPtr hwnd, int message, IntPtr after, IntPtr node);
+        private static extern IntPtr SendTreeMessage(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam);
 
         protected override CreateParams CreateParams
         {

@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Runtime.InteropServices;
+using System.Drawing;
 using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
@@ -17,6 +17,7 @@ namespace SuperTerm
             { "sftp", "sftp user@192.168.1.1 22" },
             { "ftp", "ftp anonymous@ftp.example.com 21" },
             { "scp", "scp user@192.168.1.1 22" },
+            { "rdp", "rdp user@192.168.1.1 3389" },
             { "ping", "ping 127.0.0.1  ·  ping -t 127.0.0.1\r\n测试连通性。-t 持续测试，可用 Ctrl+C 中断。" },
             { "tracert", "tracert -d -w 1500 192.168.1.1\r\n查看路由路径。-d 跳过名称解析，-w 指定每跳的等待毫秒数。" },
             { "nslookup", "nslookup example.com  ·  nslookup example.com DNS服务器地址\r\n查询域名解析结果。" },
@@ -51,11 +52,12 @@ namespace SuperTerm
             bool explicitExe = command.EndsWith(".exe", StringComparison.Ordinal);
             if (explicitExe) command = command.Substring(0, command.Length - 4);
             NetworkProtocol transfer;
-            if (builtInConnections && !explicitExe && SessionProfile.TryGetFileTransferProtocol(command, out transfer))
+            if (builtInConnections && !explicitExe &&
+                (SessionProfile.TryGetFileTransferProtocol(command, out transfer) || command == "rdp"))
             {
                 if (!WaitingForArgument(words)) return "";
                 if (words.Length == 2) return "用户名@主机（可直接输入主机）";
-                if (words.Length == 3) return "可选端口，默认 " + SessionProfile.DefaultPort(transfer);
+                if (words.Length == 3) return "可选端口，默认 " + SessionProfile.DefaultPort(command == "rdp" ? NetworkProtocol.Rdp : transfer);
                 return "";
             }
             if (command == "ping" || command == "ssh" || command == "telnet")
@@ -148,21 +150,52 @@ namespace SuperTerm
     internal sealed class CommandTextBox : TextBox
     {
         private string placeholder;
+        private bool composing;
 
         public void SetPlaceholder(string value)
         {
             if (placeholder == value) return;
             placeholder = value;
-            if (IsHandleCreated) UpdatePlaceholder();
+            Invalidate();
         }
 
-        protected override void OnHandleCreated(EventArgs e)
+        protected override void OnTextChanged(EventArgs e)
         {
-            base.OnHandleCreated(e);
-            UpdatePlaceholder();
+            base.OnTextChanged(e);
+            Invalidate();
         }
 
-        private void UpdatePlaceholder() { SendMessage(Handle, 0x1501, new IntPtr(1), placeholder ?? ""); }
+        protected override void WndProc(ref Message message)
+        {
+            const int paint = 0x000f, printClient = 0x0318;
+            const int startComposition = 0x010d, endComposition = 0x010e;
+            if (message.Msg == startComposition || message.Msg == endComposition)
+            {
+                composing = message.Msg == startComposition;
+                Invalidate();
+            }
+            base.WndProc(ref message);
+            if (message.Msg != paint && message.Msg != printClient) return;
+            if (composing || TextLength != 0 || String.IsNullOrEmpty(placeholder)) return;
+            if (message.Msg == paint && IsHandleCreated)
+            {
+                using (var graphics = CreateGraphics()) DrawPlaceholder(graphics);
+            }
+            else if (message.Msg == printClient && message.WParam != IntPtr.Zero)
+            {
+                using (var graphics = Graphics.FromHdc(message.WParam)) DrawPlaceholder(graphics);
+            }
+        }
+
+        private void DrawPlaceholder(Graphics graphics)
+        {
+            var bounds = ClientRectangle;
+            bounds.X += 2;
+            bounds.Width -= 2;
+            if (bounds.Width > 0)
+                TextRenderer.DrawText(graphics, placeholder, Font, bounds,
+                    SystemInformation.HighContrast ? SystemColors.WindowText : Ui.Muted, Ui.TextFlags);
+        }
 
         protected override bool ProcessCmdKey(ref Message message, Keys keyData)
         {
@@ -172,7 +205,5 @@ namespace SuperTerm
             return true;
         }
 
-        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-        private static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, string text);
     }
 }
