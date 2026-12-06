@@ -42,6 +42,25 @@ namespace SuperTerm
             if (!(this is MainWindow)) PerformLayout();
         }
 
+        internal void ShowNonModal(IWin32Window owner, Action accepted = null)
+        {
+            BindDialogButtons(this);
+            if (accepted != null)
+                FormClosed += delegate { if (DialogResult == DialogResult.OK) accepted(); };
+            Show(owner);
+        }
+
+        private void BindDialogButtons(Control parent)
+        {
+            foreach (Control child in parent.Controls)
+            {
+                var button = child as Button;
+                if (button != null && (button.DialogResult != DialogResult.None || button == AcceptButton))
+                    button.Click += delegate { if (DialogResult != DialogResult.None) Close(); };
+                BindDialogButtons(child);
+            }
+        }
+
         protected Control Caption(string title, bool brand, Action openSettings = null, Glyph glyph = Glyph.None)
         {
             bool hasMark = brand || glyph != Glyph.None;

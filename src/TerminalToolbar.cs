@@ -86,16 +86,23 @@ namespace SuperTerm
 
         private void Customize()
         {
+            var owner = FindForm();
+            if (appearanceWindow != null) { appearanceWindow.Activate(); return; }
             appearance.SyncTransparentTheme = TerminalAppearance.Load().SyncTransparentTheme;
-            using (var dialog = new AppearanceWindow(appearance))
-                if (dialog.ShowDialog(FindForm()) == DialogResult.OK)
-                {
-                    appearance = dialog.Appearance;
-                    appearance.Save(saveTransparency: true);
-                    Apply(false);
-                    ThemeWindow.RefreshTerminalTransparency();
-                }
+            var dialog = new AppearanceWindow(appearance);
+            appearanceWindow = dialog;
+            dialog.FormClosed += delegate { appearanceWindow = null; };
+            dialog.ShowNonModal(owner, delegate
+            {
+                if (IsDisposed || Disposing) return;
+                appearance = dialog.Appearance;
+                appearance.Save(saveTransparency: true);
+                Apply(false);
+                ThemeWindow.RefreshTerminalTransparency();
+            });
         }
+
+        private AppearanceWindow appearanceWindow;
 
         private void Apply(bool save)
         {
@@ -108,7 +115,11 @@ namespace SuperTerm
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) hints.Dispose();
+            if (disposing)
+            {
+                if (appearanceWindow != null) appearanceWindow.Close();
+                hints.Dispose();
+            }
             base.Dispose(disposing);
         }
     }

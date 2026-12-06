@@ -148,15 +148,15 @@ namespace SuperTerm
         {
             var key = keys.SelectedItem as PrivateKeyStore.Entry;
             if (key == null) return;
-            using (var input = new TextBox { Text = key.Note, MaxLength = PrivateKeyStore.MaxNoteLength, AccessibleName = "密钥备注" })
-            using (var dialog = new FolderDialog("编辑密钥备注", key.Name, new DialogField(input), "保存"))
+            var input = new TextBox { Text = key.Note, MaxLength = PrivateKeyStore.MaxNoteLength, AccessibleName = "密钥备注" };
+            var dialog = new FolderDialog("编辑密钥备注", key.Name, new DialogField(input), "保存");
             {
                 dialog.Submit = delegate
                 {
                     try { PrivateKeyStore.SetNote(key.Reference, input.Text); return true; }
                     catch (Exception failure) { dialog.ShowError(failure.Message); return false; }
                 };
-                if (dialog.ShowDialog(this) == DialogResult.OK) RefreshKeys(key.Reference);
+                dialog.ShowNonModal(this, () => RefreshKeys(key.Reference));
             }
         }
 

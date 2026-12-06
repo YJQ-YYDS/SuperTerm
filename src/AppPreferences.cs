@@ -413,8 +413,10 @@ namespace SuperTerm
             style.Height = 31;
             style.Click += delegate
             {
-                using (var dialog = new AppearanceWindow(Appearance))
-                    if (dialog.ShowDialog(this) == DialogResult.OK) Appearance = dialog.Appearance;
+                var current = OwnedForms.OfType<AppearanceWindow>().FirstOrDefault();
+                if (current != null) { current.Activate(); return; }
+                var dialog = new AppearanceWindow(Appearance);
+                dialog.ShowNonModal(this, () => Appearance = dialog.Appearance);
             };
             var windowTheme = Ui.Choice("跟随 Windows 系统", "浅色", "深色", "雾蓝 · Mist Blue", "青玉 · Jade Glass",
                 "极简黑白", "黑白磨砂", "黑白透明");
@@ -459,7 +461,12 @@ namespace SuperTerm
             manageKeys.Height = 31;
             manageKeys.Click += delegate
             {
-                try { using (var window = new PrivateKeyWindow()) window.ShowDialog(this); }
+                try
+                {
+                    var current = OwnedForms.OfType<PrivateKeyWindow>().FirstOrDefault();
+                    if (current != null) current.Activate();
+                    else new PrivateKeyWindow().ShowNonModal(this);
+                }
                 catch (Exception error) { MessageBox.Show(this, error.Message, "SSH 密钥管理", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             };
             SettingsWindow.AddRow(layout, 0, "会话栏", sessions);

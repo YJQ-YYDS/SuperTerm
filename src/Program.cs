@@ -23,7 +23,7 @@ namespace SuperTerm
     internal static class Program
     {
         public const string DisplayName = "SuperTerm";
-        public const string Version = "1.4.66";
+        public const string Version = "1.4.71";
         internal const string ExportTimestampFormat = "yyyy-MM-dd_HH-mm-ss";
         public static readonly bool IsAdministrator = HasAdministratorToken();
 

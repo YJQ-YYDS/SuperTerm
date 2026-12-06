@@ -144,7 +144,7 @@ namespace SuperTerm
             return first.Name == second.Name && String.Equals(first.ComPort, second.ComPort, StringComparison.OrdinalIgnoreCase) &&
                 a.Baud == b.Baud && a.DataBits == b.DataBits && a.Parity == b.Parity && a.StopBits == b.StopBits &&
                 a.Flow == b.Flow && a.Dtr == b.Dtr && a.Rts == b.Rts && a.Echo == b.Echo && a.EnableIme == b.EnableIme &&
-                a.EncodingName == b.EncodingName && a.Enter == b.Enter;
+                a.EncodingName == b.EncodingName && a.Enter == b.Enter && a.SizeMode == b.SizeMode;
         }
 
         private static bool SameHost(string first, string second)
@@ -161,6 +161,7 @@ namespace SuperTerm
         private readonly RecentConnectionStore recentConnections = new RecentConnectionStore(ProfileStore.DataDirectory);
         private readonly ThemeButton recent = Ui.Button("最近连接", ButtonKind.Quiet, Glyph.History);
         private int recentConnectionCount;
+        private RecentConnectionsWindow recentWindow;
 
         private void ApplyRecentConnectionCount(int count)
         {
@@ -180,10 +181,15 @@ namespace SuperTerm
             if (closing || recentConnectionCount == 0) return;
             try
             {
-                using (var dialog = new RecentConnectionsWindow(recentConnections, recentConnectionCount,
-                    sessionIcons, FindSavedRecentSession, SaveRecentConnectionAs))
-                    if (dialog.ShowDialog(this) == DialogResult.OK)
-                        OpenRecentConnection(dialog.Selection);
+                if (recentWindow != null) { recentWindow.Activate(); return; }
+                var dialog = new RecentConnectionsWindow(recentConnections, recentConnectionCount,
+                    sessionIcons, FindSavedRecentSession, SaveRecentConnectionAs);
+                dialog.FormClosed += delegate { recentWindow = null; };
+                dialog.ShowNonModal(this, delegate
+                {
+                    if (!closing && dialog.Selection != null) OpenRecentConnection(dialog.Selection);
+                });
+                recentWindow = dialog;
             }
             catch (Exception error) { Warn(error.Message); }
         }
@@ -229,7 +235,7 @@ namespace SuperTerm
             copy.Id = Guid.NewGuid();
             copy.Name = entry.DisplayName;
             copy.Folder = SelectedFolder;
-            Edit(copy, "会话另存为", owner);
+            Edit(copy, "会话另存为", owner, true);
         }
     }
 
@@ -392,8 +398,7 @@ namespace SuperTerm
                 {
                     var profile = (findSaved(entry.Profile) ?? entry.Profile).Copy();
                     profile.Name = entry.DisplayName;
-                    using (var dialog = new ProfileDialog(profile, null, "会话属性", true))
-                        dialog.ShowDialog(this);
+                    new ProfileDialog(profile, null, "会话属性", true).ShowNonModal(this);
                 });
             }
             MainWindow.MenuItem(menu, entries.Length == 1 ? "删除记录…" : "删除所选记录…", () => DeleteRecords(entries));
@@ -403,7 +408,7 @@ namespace SuperTerm
         private void Rename(RecentConnection entry)
         {
             var name = new TextBox { Text = entry.DisplayName, MaxLength = 120, AccessibleName = "连接记录名称" };
-            using (var dialog = new FolderDialog("重命名", "输入最近连接列表中的显示名称。", new DialogField(name), "保存"))
+            var dialog = new FolderDialog("重命名", "输入最近连接列表中的显示名称。", new DialogField(name), "保存");
             {
                 dialog.Shown += delegate { name.Focus(); name.SelectAll(); };
                 dialog.Submit = delegate
@@ -411,7 +416,7 @@ namespace SuperTerm
                     try { store.Rename(entry.Profile, name.Text.Trim()); return true; }
                     catch (Exception error) { dialog.ShowError(error.Message); return false; }
                 };
-                if (dialog.ShowDialog(this) == DialogResult.OK) Reload();
+                dialog.ShowNonModal(this, Reload);
             }
         }
 
@@ -444,6 +449,7 @@ namespace SuperTerm
             if (list.SelectedItems.Count != 1) return;
             Selection = ((RecentConnection)list.SelectedItems[0].Tag).Profile;
             DialogResult = DialogResult.OK;
+            Close();
         }
     }
 }

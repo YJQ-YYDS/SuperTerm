@@ -13,6 +13,8 @@ using System.Threading;
 
 namespace SuperTerm
 {
+    internal enum SerialSizeMode { Auto, Linux, Network }
+
     [DataContract]
     internal sealed class SerialSettings
     {
@@ -27,6 +29,7 @@ namespace SuperTerm
         [DataMember] public bool EnableIme = true;
         [DataMember] public string EncodingName = "UTF-8";
         [DataMember] public string Enter = "CR";
+        [DataMember(EmitDefaultValue = false)] public SerialSizeMode SizeMode;
 
         public static bool ValidEncoding(string name)
         {
@@ -208,7 +211,7 @@ namespace SuperTerm
         private const int ChunkSize = 4096;
         private const int PendingLimit = 512 * 1024;
         private const int DisplayBatchSize = 16 * 1024;
-        private readonly ConcurrentQueue<byte[]> outgoing = new ConcurrentQueue<byte[]>();
+        private readonly SerialWriteQueue outgoing = new SerialWriteQueue(PendingLimit);
         private readonly object wakeLock = new object();
         private readonly AutoResetEvent wake = new AutoResetEvent(false);
         private readonly object receivedLock = new object();
@@ -216,7 +219,6 @@ namespace SuperTerm
         private readonly string portName;
         private readonly SerialSettings settings;
         private readonly Encoding encoding;
-        private int queuedBytes;
         private SerialError receiveErrors;
         private int undecodableBytes;
         private bool receiveOverflow;
@@ -244,24 +246,12 @@ namespace SuperTerm
             WakeWorker();
         }
 
-        public bool Send(string content)
+        public bool Send(string content, bool paced = false, bool reply = false)
         {
             if (!Open || stop || content.Length > PendingLimit)
                 return false;
 
-            byte[] bytes = encoding.GetBytes(content);
-            if (Interlocked.Add(ref queuedBytes, bytes.Length) > PendingLimit)
-            {
-                Interlocked.Add(ref queuedBytes, -bytes.Length);
-                return false;
-            }
-
-            for (int offset = 0; offset < bytes.Length; offset += ChunkSize)
-            {
-                var chunk = new byte[Math.Min(ChunkSize, bytes.Length - offset)];
-                Buffer.BlockCopy(bytes, offset, chunk, 0, chunk.Length);
-                outgoing.Enqueue(chunk);
-            }
+            if (!outgoing.Enqueue(encoding.GetBytes(content), paced, reply)) return false;
             WakeWorker();
             return true;
         }
@@ -353,13 +343,10 @@ namespace SuperTerm
             var decoder = new SerialReceiveDecoder(encoding, bytes.Length);
             while (!stop)
             {
-                byte[] pending;
-                bool sent = outgoing.TryDequeue(out pending);
-                if (sent)
-                {
-                    Interlocked.Add(ref queuedBytes, -pending.Length);
-                    port.Write(pending, 0, pending.Length);
-                }
+                int wait;
+                var pending = outgoing.Next(Environment.TickCount, out wait);
+                if (pending.Count != 0)
+                    port.Write(pending.Array, pending.Offset, pending.Count);
                 int available = port.BytesToRead;
                 if (available > 0)
                 {
@@ -382,8 +369,8 @@ namespace SuperTerm
                         // The driver can report input that disappears before the read.
                     }
                 }
-                else if (!sent)
-                    wake.WaitOne(40); // Also check drivers that delay the data event.
+                else if (pending.Count == 0)
+                    wake.WaitOne(wait); // Also check drivers that delay the data event.
             }
         }
     }

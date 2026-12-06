@@ -58,11 +58,14 @@ namespace SuperTerm
         private TerminalCommandHintMode commandHintMode;
         private string connectionDraft, recalledConnectionCommand;
         public event Action<string> Input;
+        internal event Action<string> SerialPaste;
         public event Action<string> ShellCommandSubmitted;
         public event Action<string> Response;
         public event Action<int> ZoomChanged;
         public event Action<string> ClipboardStatus;
         public event Action<Size> GridChanged;
+        internal event Action<Size> SerialNativeSizeReported;
+        internal Action<string> SerialSizeAcknowledged { set { buffer.SerialSizeAcknowledged = value; } }
         public Func<bool> CancelReconnect { get; set; }
         public Func<string> GetPreviousConnectionCommand { get; set; }
         public Size GridSize { get { return new Size(buffer.Columns, buffer.Rows); } }
@@ -104,7 +107,15 @@ namespace SuperTerm
                 {
                     reportedColumns = columns;
                     reportedRows = rows;
+                    if (serialTransport && SerialNativeSizeReported != null)
+                        SerialNativeSizeReported(new Size(columns, rows));
                 }
+            };
+            buffer.TextSizeRequested = delegate
+            {
+                if (connected && serialTransport && SerialNativeSizeReported != null && !buffer.Alternate &&
+                    Visible && IsUsableSerialSize(SerialViewportSize))
+                    PinSerialSize(SerialViewportSize);
             };
             highlighter = new TerminalHighlighter(appearance);
             Measure();
@@ -401,15 +412,56 @@ namespace SuperTerm
             UpdateGrid();
         }
 
+        internal bool CanSynchronizeSerialSize
+        {
+            get
+            {
+                return connected && serialTransport && !HasPendingShortcut && buffer.AtInputBoundary &&
+                    buffer.MouseMode == 0 && TerminalPrompt.IsCleanPosixPrompt(buffer);
+            }
+        }
+
+        internal SerialSizeMode IdentifySerialPrompt(out string host)
+        {
+            host = null;
+            return connected && serialTransport && !HasPendingShortcut && buffer.MouseMode == 0
+                ? SerialSizeSync.IdentifyPrompt(buffer, out host) : SerialSizeMode.Auto;
+        }
+        internal void ResetSerialPasteMode() { buffer.ResetBracketedPaste(); }
+        internal string ReadSerialPrompt()
+        {
+            return SerialSizeSync.ReadPrompt(buffer);
+        }
+
+        internal Size SerialViewportSize
+        {
+            get { return MeasureViewport(new Size(cellWidth, lineHeight)); }
+        }
+
+        internal static bool IsUsableSerialSize(Size size) { return size.Width >= 20 && size.Height >= 5; }
+
+        internal void PinSerialSize(Size size)
+        {
+            reportedColumns = size.Width;
+            reportedRows = size.Height;
+            UpdateGrid();
+        }
+
+        private Size MeasureViewport(Size cell)
+        {
+            int width = Math.Max(1, Width - inset * 2 - ScrollGutter);
+            int height = Math.Max(1, Height - inset * 2);
+            return new Size(Math.Max(2, Math.Min(500, width / cell.Width)),
+                Math.Max(2, Math.Min(200, height / cell.Height)));
+        }
+
         private void UpdateGrid()
         {
             if (dpiX == 0)
                 return;
-            int width = Math.Max(1, Width - inset * 2 - ScrollGutter);
-            int height = Math.Max(1, Height - inset * 2);
             Size preferred = MeasureCell(fontSize);
-            int columns = Math.Max(2, Math.Min(500, width / preferred.Width));
-            int rows = Math.Max(2, Math.Min(200, height / preferred.Height));
+            Size viewport = MeasureViewport(preferred);
+            int columns = viewport.Width, rows = viewport.Height;
             if (connected && serialTransport)
             {
                 columns = Math.Max(columns, SerialColumns);
@@ -610,6 +662,9 @@ namespace SuperTerm
         {
             if (regular == null)
                 return;
+            if (SerialNativeSizeReported != null)
+                using (var background = new SolidBrush(appearance.Background))
+                    e.Graphics.FillRectangle(background, e.ClipRectangle);
             Rectangle viewport = new Rectangle(inset, inset, VisibleColumns * cellWidth, VisibleRows * lineHeight);
             Rectangle clip = Rectangle.Intersect(viewport, e.ClipRectangle);
             int start = (clip.Top - inset) / lineHeight;
@@ -1082,7 +1137,7 @@ namespace SuperTerm
             text = text.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", enter);
             if (buffer.BracketedPaste)
                 text = "\x1b[200~" + text + "\x1b[201~";
-            SendInput(text);
+            SendInput(text, SerialPaste != null);
         }
 
         private void Transmit(string value)
@@ -1167,15 +1222,15 @@ namespace SuperTerm
             return true;
         }
 
-        private void SendInput(string value)
+        private void SendInput(string value, bool pacedPaste = false)
         {
             if (!connected)
                 return;
             ObserveShortcutInput(value);
-            SendTerminalInput(value);
+            SendTerminalInput(value, pacedPaste);
         }
 
-        private void SendTerminalInput(string value)
+        private void SendTerminalInput(string value, bool pacedPaste = false)
         {
             if (value.IndexOfAny(new[] { '\r', '\n' }) >= 0) buffer.ReportedWorkingDirectory = null;
             if (ShellCommandSubmitted != null && value.EndsWith(enter, StringComparison.Ordinal))
@@ -1212,7 +1267,8 @@ namespace SuperTerm
                     hintRequested = TerminalPrompt.TryReadCommand(buffer, commandHintMode, out command);
                 }
             }
-            Transmit(value);
+            if (pacedPaste && SerialPaste != null) SerialPaste(value);
+            else Transmit(value);
         }
 
         public void PrepareCommandInput()

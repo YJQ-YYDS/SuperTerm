@@ -397,11 +397,17 @@ namespace SuperTerm
             UpdateDiagnostics();
         }
 
+        private RemoteDesktopDisplayDialog displayDialog;
+
         private void ConfigureDisplay()
         {
-            using (var dialog = new RemoteDesktopDisplayDialog(display))
+            if (displayDialog != null) { displayDialog.Activate(); return; }
+            var dialog = new RemoteDesktopDisplayDialog(display);
+            displayDialog = dialog;
+            dialog.FormClosed += delegate { displayDialog = null; };
+            dialog.ShowNonModal(this, delegate
             {
-                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                if (IsDisposed || Disposing) return;
                 display.Resolution = dialog.Resolution;
                 display.Zoom = dialog.Zoom;
                 display.Quality = dialog.Quality;
@@ -417,7 +423,7 @@ namespace SuperTerm
                 }
                 ScheduleDisplayUpdate();
                 UpdateDiagnostics();
-            }
+            });
         }
 
         protected override void OnLoad(EventArgs e)

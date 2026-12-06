@@ -509,8 +509,7 @@ namespace SuperTerm
                 }
                 var details = new TextBox { ReadOnly = true, Multiline = true, WordWrap = true, Dock = DockStyle.Fill, ScrollBars = ScrollBars.Vertical,
                     Text = PropertiesText(item, server || leftRemote != null) };
-                using (var dialog = new FileTextWindow("属性 · " + item.Name, details))
-                    dialog.ShowDialog(this);
+                new FileTextWindow("属性 · " + item.Name, details).ShowNonModal(FindForm());
             }
             catch (Exception error) { ShowError(error); }
         }

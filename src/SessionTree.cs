@@ -231,7 +231,7 @@ namespace SuperTerm
                 item.ProtectedPassword == null ? "" : Convert.ToBase64String(item.ProtectedPassword),
                 item.ComPort, item.Serial == null ? "" : String.Join(",", item.Serial.Baud, item.Serial.DataBits, item.Serial.Parity,
                     item.Serial.StopBits, item.Serial.Flow, item.Serial.EncodingName, item.Serial.Enter,
-                    item.Serial.Echo, item.Serial.EnableIme, item.Serial.Dtr, item.Serial.Rts));
+                    item.Serial.Echo, item.Serial.EnableIme, item.Serial.Dtr, item.Serial.Rts, item.Serial.SizeMode));
         }
 
         private void ShowCatalog(SessionCatalog catalog, Guid? selected, string selectedFolder)
@@ -305,24 +305,29 @@ namespace SuperTerm
             Edit(existing, title, this);
         }
 
-        private void Edit(SessionProfile existing, string title, IWin32Window owner)
+        private void Edit(SessionProfile existing, string title, IWin32Window owner, bool saveAs = false)
         {
             var original = existing ?? new SessionProfile { Folder = SelectedFolder };
-            using (var dialog = new ProfileDialog(original, null, title))
+            var dialog = new ProfileDialog(original, null, title);
+            dialog.ShowNonModal(owner, delegate
             {
-                if (dialog.ShowDialog(owner) != DialogResult.OK) return;
+                if (closing || IsDisposed) return;
                 var profile = dialog.Profile;
                 UpdateCatalog(catalog =>
                 {
                     int matching = catalog.Sessions.FindIndex(item => item.Id == profile.Id);
-                    if (matching < 0) catalog.Sessions.Add(profile);
+                    if (matching < 0)
+                    {
+                        if (existing != null && !saveAs) throw new InvalidOperationException("此会话已被删除。");
+                        catalog.Sessions.Add(profile);
+                    }
                     else
                     {
                         profile.Folder = catalog.Sessions[matching].Folder;
                         catalog.Sessions[matching] = profile;
                     }
                 }, profile.Id, null);
-            }
+            });
         }
 
         private bool UpdateCatalog(Action<SessionCatalog> updateCatalog, Guid? selected, string folder)
@@ -462,8 +467,8 @@ namespace SuperTerm
 
         private void RenameFolder(string folder)
         {
-            using (var name = new TextBox { Text = SessionCatalog.Leaf(folder), MaxLength = 80, AccessibleName = "目录名称" })
-            using (var dialog = new FolderDialog("重命名目录", folder, name, "保存"))
+            var name = new TextBox { Text = SessionCatalog.Leaf(folder), MaxLength = 80, AccessibleName = "目录名称" };
+            var dialog = new FolderDialog("重命名目录", folder, name, "保存");
             {
                 dialog.Shown += delegate { name.SelectAll(); };
                 dialog.Submit = delegate
@@ -483,7 +488,7 @@ namespace SuperTerm
                         return false;
                     }
                 };
-                dialog.ShowDialog(this);
+                dialog.ShowNonModal(this);
             }
         }
 
@@ -506,8 +511,8 @@ namespace SuperTerm
 
         private void CreateFolder(string parent)
         {
-            using (var name = new TextBox { MaxLength = 80, AccessibleName = "目录名称" })
-            using (var dialog = new FolderDialog("新建目录", parent.Length == 0 ? "会话目录" : parent, name, "创建"))
+            var name = new TextBox { MaxLength = 80, AccessibleName = "目录名称" };
+            var dialog = new FolderDialog("新建目录", parent.Length == 0 ? "会话目录" : parent, name, "创建");
             {
                 dialog.Submit = delegate
                 {
@@ -521,7 +526,7 @@ namespace SuperTerm
                         catalog.AddFolder(path);
                     }, null, path);
                 };
-                dialog.ShowDialog(this);
+                dialog.ShowNonModal(this);
             }
         }
 
@@ -531,13 +536,11 @@ namespace SuperTerm
             {
                 var catalog = store.Load();
                 var paths = new[] { "" }.Concat(catalog.Folders.OrderBy(path => path, StringComparer.CurrentCultureIgnoreCase)).ToArray();
-                using (var choices = Ui.Choice(paths.Select(path => path.Length == 0 ? "会话目录" : "会话目录 / " + path).ToArray()))
-                using (var dialog = new FolderDialog("移动会话", profile.Name, choices, "移动"))
-                {
-                    choices.AccessibleName = "目标目录";
-                    choices.SelectedIndex = Math.Max(0, Array.FindIndex(paths, path => SessionCatalog.FolderComparer.Equals(path, profile.Folder ?? "")));
-                    if (dialog.ShowDialog(this) == DialogResult.OK) MoveSession(profile.Id, paths[choices.SelectedIndex]);
-                }
+                var choices = Ui.Choice(paths.Select(path => path.Length == 0 ? "会话目录" : "会话目录 / " + path).ToArray());
+                var dialog = new FolderDialog("移动会话", profile.Name, choices, "移动");
+                choices.AccessibleName = "目标目录";
+                choices.SelectedIndex = Math.Max(0, Array.FindIndex(paths, path => SessionCatalog.FolderComparer.Equals(path, profile.Folder ?? "")));
+                dialog.ShowNonModal(this, () => MoveSession(profile.Id, paths[choices.SelectedIndex]));
             }
             catch (Exception ex) { Warn(ex.Message); }
         }

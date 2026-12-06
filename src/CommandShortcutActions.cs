@@ -16,6 +16,7 @@ namespace SuperTerm
         private bool shortcutBarVisible;
         private bool hideCommandShortcutBar;
         private ShortcutVariablesWindow shortcutVariablesWindow;
+        private CommandShortcutWindow shortcutManager;
 
         private Control BuildCommandShortcutBar()
         {
@@ -79,10 +80,11 @@ namespace SuperTerm
         {
             try
             {
-                var id = CommandShortcutEditor.Edit(this, commandShortcuts, current, parent);
-                if (!id.HasValue) return;
-                RefreshCommandShortcutWindows();
-                shortcutBar.Reveal(id.Value);
+                CommandShortcutEditor.Edit(this, commandShortcuts, current, parent, id =>
+                {
+                    RefreshCommandShortcutWindows();
+                    if (!closing && shortcutBar != null && !shortcutBar.IsDisposed) shortcutBar.Reveal(id);
+                });
             }
             catch (Exception error) { Warn(error.Message); }
         }
@@ -91,7 +93,15 @@ namespace SuperTerm
         {
             try
             {
-                using (var window = new CommandShortcutWindow(commandShortcuts, RefreshCommandShortcutWindows)) window.ShowDialog(owner);
+                if (shortcutManager != null)
+                {
+                    shortcutManager.Activate();
+                    return;
+                }
+                var window = new CommandShortcutWindow(commandShortcuts, RefreshCommandShortcutWindows);
+                window.FormClosed += delegate { shortcutManager = null; };
+                window.ShowNonModal(this);
+                shortcutManager = window;
             }
             catch (Exception error) { Warn(error.Message); }
         }

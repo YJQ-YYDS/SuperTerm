@@ -237,7 +237,7 @@ namespace SuperTerm
             var profile = workspace.Serial == null ? workspace.Profile.Copy() : workspace.Serial.CaptureProfile(workspace.Pane.Text);
             profile.Id = Guid.NewGuid();
             profile.Folder = SelectedFolder;
-            Edit(profile, "会话另存为");
+            Edit(profile, "会话另存为", this, true);
         }
 
         private SessionTabDisplay LoadTabDisplay()

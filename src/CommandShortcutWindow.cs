@@ -15,7 +15,7 @@ namespace SuperTerm
         private const int CommandFieldHeight = 205, VariableFieldHeight = 104, OptionHeight = 34;
         public CommandShortcut Shortcut { get; private set; }
 
-        public CommandShortcutEditor(CommandShortcut current) : base(false)
+        private CommandShortcutEditor(CommandShortcut current, Action<CommandShortcut> persist) : base(false)
         {
             Text = current == null ? "添加快捷命令" : "编辑快捷命令";
             ClientSize = new Size(790, 600);
@@ -223,6 +223,13 @@ namespace SuperTerm
                     else command.Focus();
                     return;
                 }
+                try { persist(value); }
+                catch (Exception error)
+                {
+                    hint.Text = error.Message;
+                    hint.ForeColor = Ui.Red;
+                    return;
+                }
                 Shortcut = value;
                 DialogResult = DialogResult.OK;
             };
@@ -247,17 +254,17 @@ namespace SuperTerm
             };
         }
 
-        public static Guid? Edit(IWin32Window owner, CommandShortcutStore store, CommandShortcut current)
+        internal static void Edit(IWin32Window owner, CommandShortcutStore store, CommandShortcut current, Guid parentId,
+            Action<Guid> completed)
         {
-            return Edit(owner, store, current, Guid.Empty);
-        }
-
-        internal static Guid? Edit(IWin32Window owner, CommandShortcutStore store, CommandShortcut current, Guid parentId)
-        {
-            using (var dialog = new CommandShortcutEditor(current))
+            var existing = Application.OpenForms.OfType<CommandShortcutEditor>().FirstOrDefault();
+            if (existing != null)
             {
-                if (dialog.ShowDialog(owner) != DialogResult.OK) return null;
-                var entry = dialog.Shortcut;
+                existing.Activate();
+                return;
+            }
+            var dialog = new CommandShortcutEditor(current, entry =>
+            {
                 store.Update(entries =>
                 {
                     if (current == null)
@@ -273,8 +280,8 @@ namespace SuperTerm
                         entries[index] = entry;
                     }
                 });
-                return entry.Id;
-            }
+            });
+            dialog.ShowNonModal(owner, () => completed(dialog.Shortcut.Id));
         }
 
         public static bool Delete(IWin32Window owner, CommandShortcutStore store, CommandShortcut current)
@@ -960,12 +967,12 @@ namespace SuperTerm
 
         private void EditCommand(CommandShortcut current, Guid parent)
         {
-            var id = CommandShortcutEditor.Edit(this, store, current, parent);
-            if (id.HasValue)
+            CommandShortcutEditor.Edit(this, store, current, parent, id =>
             {
+                if (IsDisposed || Disposing) return;
                 search.Clear();
                 Reload(id);
-            }
+            });
         }
 
         private void Delete()
@@ -1023,7 +1030,7 @@ namespace SuperTerm
             var name = new TextBox { Text = folder == null ? "" : folder.Name,
                 MaxLength = CommandShortcut.NameLimit, AccessibleName = "目录名称" };
             string title = folder == null ? "新建命令目录" : "重命名命令目录";
-            using (var dialog = new FolderDialog(title, "目录名称", new DialogField(name), "保存"))
+            var dialog = new FolderDialog(title, "目录名称", new DialogField(name), "保存");
             {
                 var id = folder == null ? Guid.NewGuid() : folder.Id;
                 dialog.Submit = delegate
@@ -1047,7 +1054,7 @@ namespace SuperTerm
                     }
                     catch (Exception error) { dialog.ShowError(error.Message); return false; }
                 };
-                if (dialog.ShowDialog(owner) == DialogResult.OK) changed(id);
+                dialog.ShowNonModal(owner, () => changed(id));
             }
         }
 

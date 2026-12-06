@@ -169,9 +169,10 @@ namespace SuperTerm
         {
             try
             {
-                using (var bitmap = CreateQr(account))
-                using (var dialog = new MfaQrWindow(account.Name, bitmap))
-                    dialog.ShowDialog(this);
+                var bitmap = CreateQr(account);
+                var dialog = new MfaQrWindow(account.Name, bitmap);
+                dialog.Disposed += delegate { bitmap.Dispose(); };
+                dialog.ShowNonModal(this);
             }
             catch (Exception failure) { ReportError(failure); }
         }
@@ -230,7 +231,7 @@ namespace SuperTerm
             var secret = new TextBox { UseSystemPasswordChar = true, MaxLength = 16384, AccessibleName = "MFA 链接或密钥" };
             var name = new TextBox { MaxLength = 120, AccessibleName = "账号名称" };
             var issuer = new TextBox { MaxLength = 120, AccessibleName = "服务名称" };
-            using (var dialog = new MfaEntryWindow(secret, name, issuer))
+            var dialog = new MfaEntryWindow(secret, name, issuer);
             {
                 dialog.Submit = delegate
                 {
@@ -254,8 +255,8 @@ namespace SuperTerm
                     catch (Exception error) { dialog.ShowError(error.Message); return false; }
                     finally { MfaStore.Clear(imported); }
                 };
-                dialog.ShowDialog(this);
-                secret.Clear();
+                dialog.FormClosed += delegate { secret.Clear(); };
+                dialog.ShowNonModal(this);
             }
         }
 

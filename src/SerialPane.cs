@@ -13,6 +13,7 @@ namespace SuperTerm
         private readonly ThemeButton connect = Ui.Button("连接", ButtonKind.Primary, Glyph.Connect);
         private readonly Button settingsButton = Ui.Button("串口设置", ButtonKind.Secondary, Glyph.Settings);
         private readonly Button backspace = Ui.Button("退格", ButtonKind.Secondary);
+        private readonly ThemeButton syncSize = Ui.Button("同步终端尺寸", ButtonKind.Secondary, Glyph.Restore);
         private readonly Label status = Ui.Label("", Ui.Muted);
         private readonly Label detail = Ui.Label("", Ui.Muted);
         private readonly Label sessionLabel = Ui.Label("串口终端", Ui.Ink);
@@ -23,6 +24,10 @@ namespace SuperTerm
         private readonly Timer tick = new Timer { Interval = 15 };
         private readonly PortMonitor monitor = PortMonitor.Shared;
         private readonly ToolTip hints = new ToolTip();
+        private readonly SerialSizeSync sizeSync;
+        private AppearanceWindow appearanceWindow;
+        private SettingsWindow serialSettingsWindow;
+        private SerialSettings nextConnectionSettings;
         private SerialSettings settings;
         private TerminalAppearance appearance;
         private SerialSession session;
@@ -48,7 +53,11 @@ namespace SuperTerm
             {
                 var port = ports.SelectedPort;
                 if (port != null)
+                {
+                    if (!String.Equals(preferredPort, port.Name, StringComparison.OrdinalIgnoreCase))
+                        settings.SizeMode = SerialSizeMode.Auto;
                     preferredPort = port.Name;
+                }
                 ShowIdleStatus();
             };
             baud.Value = settings.Baud.ToString(CultureInfo.InvariantCulture);
@@ -56,14 +65,20 @@ namespace SuperTerm
             connect.Click += delegate { ToggleConnection(); };
             settingsButton.Click += delegate { Configure(); };
             backspace.Enabled = false;
-            backspace.Click += delegate { Send("\x7f", settings.Echo); terminal.Focus(); };
-            hints.SetToolTip(backspace, "发送退格（Backspace）");
+            new RepeatBackspace(backspace, delegate { return SendUserInput("\x7f"); }, delegate { terminal.Focus(); });
+            hints.SetToolTip(backspace, "单击退格，按住连续退格");
             hints.SetToolTip(ports, "自动扫描已连接的 COM 端口");
             hints.SetToolTip(baud, "可选择常用速率，也可直接输入数值");
             hints.SetToolTip(connect, "Ctrl+Enter");
             hints.SetToolTip(zoomLabel, "点击恢复默认字号");
-            terminal.Input += delegate(string input) { Send(input, settings.Echo); };
-            terminal.Response += delegate(string input) { Send(input, false); };
+            terminal.Input += delegate(string input) { SendUserInput(input); };
+            terminal.SerialPaste += delegate(string input) { SendUserInput(input, true); };
+            terminal.Response += delegate(string input) { Send(input, false, reply: true); };
+            hints.SetToolTip(syncSize, "同步终端尺寸，右键选择终端类型");
+            sizeSync = new SerialSizeSync(terminal, syncSize,
+                delegate(string command) { return Send(command + settings.NewLine, false, paced: true); },
+                delegate(string message) { SetStatus(message, Ui.Muted); },
+                delegate { return settings.SizeMode; }, delegate(SerialSizeMode mode) { settings.SizeMode = mode; });
             tick.Tick += delegate { PollSession(); };
             monitor.Changed += RefreshPorts;
 
@@ -189,12 +204,13 @@ namespace SuperTerm
         private Control BuildConnectionBar()
         {
             var bar = new TableLayoutPanel { Dock = DockStyle.Fill, Margin = Padding.Empty, BackColor = Ui.Shell,
-                Padding = new Padding(15, 2, 15, 14), ColumnCount = 5, RowCount = 2 };
+                Padding = new Padding(15, 2, 15, 14), ColumnCount = 6, RowCount = 2 };
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 124));
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 111));
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 112));
             bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 72));
+            bar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 144));
             bar.RowStyles.Add(new RowStyle(SizeType.Absolute, 22));
             bar.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
 
@@ -207,45 +223,49 @@ namespace SuperTerm
             PlaceField(bar, baud, 1);
             PlaceField(bar, connect, 2);
             PlaceField(bar, settingsButton, 3);
-            PlaceField(bar, backspace, 4, 1, 0);
-            int[] columnWidths = { 0, 124, 111, 112, 72 };
+            PlaceField(bar, backspace, 4);
+            PlaceField(bar, syncSize, 5, 1, 0);
+            int[] columnWidths = { 0, 124, 111, 112, 72, 144 };
             bool? lastNarrow = null;
             bar.Resize += delegate
             {
                 double scale = Math.Max(1, bar.Height / 74.0);
-                bool narrow = bar.Width < 625 * scale;
-                bool icons = bar.Width < 255 * scale;
+                bool narrow = bar.Width < 730 * scale;
+                bool icons = bar.Width < 420 * scale;
                 if (lastNarrow == narrow && compactConnectionBar == icons) return;
                 lastNarrow = narrow;
                 compactConnectionBar = icons;
                 bar.SuspendLayout();
                 try
                 {
-                    foreach (Control control in new Control[] { portTitle, baudTitle, ports, baud, connect, settingsButton, backspace })
+                    foreach (Control control in new Control[] { portTitle, baudTitle, ports, baud, connect, settingsButton, backspace, syncSize })
                         bar.Controls.Remove(control);
                     portTitle.Visible = baudTitle.Visible = !narrow;
                     bar.Padding = narrow ? new Padding(4, 2, 4, 3) : new Padding((int)(15 * scale), 2, (int)(15 * scale), (int)(14 * scale));
                     bar.RowStyles[0].Height = (int)((narrow ? 35 : 22) * scale);
                     for (int index = 0; index < columnWidths.Length; index++)
                     {
-                        bool percent = index == 0 || (narrow && index == 1);
+                        bool percent = index == 0 || (narrow && index < 4);
                         var style = bar.ColumnStyles[index];
                         style.SizeType = percent ? SizeType.Percent : SizeType.Absolute;
-                        style.Width = percent ? (index == 0 ? 58 : 42) :
-                            (int)((narrow ? (index == 2 ? 56 : 0) : columnWidths[index]) * scale);
+                        style.Width = percent ? (narrow ? (index == 3 && !icons ? 34 : 22) : 100) :
+                            (int)((narrow ? 0 : columnWidths[index]) * scale);
                     }
                     PlaceField(bar, ports, 0, narrow ? 0 : 1, narrow ? 3 : 10);
-                    PlaceField(bar, baud, 1, narrow ? 0 : 1, narrow ? 0 : 10);
+                    bar.SetColumnSpan(ports, narrow ? 2 : 1);
+                    PlaceField(bar, baud, narrow ? 2 : 1, narrow ? 0 : 1, narrow ? 0 : 10);
                     bar.SetColumnSpan(baud, narrow ? 2 : 1);
                     PlaceField(bar, connect, narrow ? 0 : 2, 1, narrow ? 3 : 10);
                     PlaceField(bar, settingsButton, narrow ? 1 : 3, 1, narrow ? 3 : 10);
-                    PlaceField(bar, backspace, narrow ? 2 : 4, 1, 0);
+                    PlaceField(bar, backspace, narrow ? 2 : 4, 1, narrow ? 3 : 10);
+                    PlaceField(bar, syncSize, narrow ? 3 : 5, 1, 0);
                     if (!narrow)
                     {
                         bar.Controls.Add(portTitle, 0, 0);
                         bar.Controls.Add(baudTitle, 1, 0);
                     }
                     settingsButton.Text = icons ? "" : "串口设置";
+                    syncSize.Text = icons ? "" : "同步终端尺寸";
                     hints.SetToolTip(settingsButton, "串口设置");
                     SetConnectLabel(connectLabel);
                 }
@@ -351,18 +371,19 @@ namespace SuperTerm
 
         private void Customize()
         {
+            if (appearanceWindow != null) { appearanceWindow.Activate(); return; }
             appearance.SyncTransparentTheme = TerminalAppearance.Load().SyncTransparentTheme;
-            using (var dialog = new AppearanceWindow(appearance))
+            var dialog = new AppearanceWindow(appearance);
+            appearanceWindow = dialog;
+            dialog.FormClosed += delegate { appearanceWindow = null; };
+            dialog.ShowNonModal(FindForm(), delegate
             {
-                if (dialog.ShowDialog(this) == DialogResult.OK)
-                {
-                    appearance = dialog.Appearance;
-                    appearance.Save(saveTransparency: true);
-                    ApplyAppearance(false);
-                    ThemeWindow.RefreshTerminalTransparency();
-                }
-            }
-            terminal.Focus();
+                if (IsDisposed || Disposing) return;
+                appearance = dialog.Appearance;
+                appearance.Save(saveTransparency: true);
+                ApplyAppearance(false);
+                ThemeWindow.RefreshTerminalTransparency();
+            });
         }
 
         private void ApplyAppearance(bool save)
@@ -436,7 +457,10 @@ namespace SuperTerm
             }
 
             settings.Baud = rate;
+            if (!String.Equals(preferredPort, port.Name, StringComparison.OrdinalIgnoreCase))
+                settings.SizeMode = SerialSizeMode.Auto;
             activePort = preferredPort = port.Name;
+            sizeSync.Reset();
             announced = stopping = false;
             ports.Enabled = baud.Enabled = settingsButton.Enabled = false;
             SetConnectLabel("取消连接");
@@ -457,6 +481,7 @@ namespace SuperTerm
             SetConnectLabel("断开中");
             backspace.Enabled = false;
             terminal.SetConnection(false, settings.NewLine, false);
+            sizeSync.Reset();
             SetStatus("正在关闭 " + activePort + "…", Ui.Muted);
         }
 
@@ -486,7 +511,11 @@ namespace SuperTerm
                 if (Connected != null) Connected();
             }
             if (data.Length > 0)
-                terminal.Feed(data);
+            {
+                sizeSync.Feed(data, !overflow && errors == 0 && badBytes == 0);
+            }
+            if (!stopping && !finished && !sizeSync.CompleteRequest() && !remaining && !overflow && errors == 0 && badBytes == 0)
+                sizeSync.Tick(settings.SizeMode);
             if (overflow)
                 SetStatus("终端接收积压，部分输出已跳过。", Ui.Red);
             else if ((errors & (SerialError.Frame | SerialError.RXParity)) != 0)
@@ -506,6 +535,12 @@ namespace SuperTerm
             terminal.SetConnection(false, settings.NewLine, false);
             tick.Stop();
             session = null;
+            if (nextConnectionSettings != null)
+            {
+                nextConnectionSettings.SizeMode = settings.SizeMode;
+                settings = nextConnectionSettings;
+                nextConnectionSettings = null;
+            }
             activePort = null;
             ports.Enabled = baud.Enabled = settingsButton.Enabled = true;
             SetConnectLabel("连接");
@@ -524,39 +559,58 @@ namespace SuperTerm
             }
         }
 
-        private void Send(string input, bool echo)
+        private bool SendUserInput(string input, bool paced = false)
+        {
+            if (!Send(input, settings.Echo, paced)) return false;
+            sizeSync.ObserveInput(input);
+            return true;
+        }
+
+        private bool Send(string input, bool echo, bool paced = false, bool reply = false)
         {
             if (session == null || stopping)
-                return;
+                return false;
             bool sent;
-            try { sent = session.Send(input); }
+            try { sent = session.Send(input, paced, reply); }
             catch (System.Text.EncoderFallbackException)
             {
                 SetStatus("ASCII 模式只发送英文、数字和控制键，请切换输入法或调整串口字符编码。", Ui.Red);
-                return;
+                return false;
             }
             if (!sent)
             {
                 SetStatus("无法发送。请检查连接状态，或将长文本分段粘贴。", Ui.Red);
-                return;
+                return false;
             }
             if (echo && !input.StartsWith("\x1b", StringComparison.Ordinal))
             {
                 string display = input.Replace("\r\n", "\n").Replace('\r', '\n').Replace("\n", "\r\n");
                 terminal.Feed(display == "\x7f" ? "\b \b" : display);
             }
+            return true;
         }
 
         private void Configure()
         {
-            using (var dialog = new SettingsWindow(settings))
+            if (serialSettingsWindow != null) { serialSettingsWindow.Activate(); return; }
+            var dialog = new SettingsWindow(settings);
+            serialSettingsWindow = dialog;
+            dialog.FormClosed += delegate { serialSettingsWindow = null; };
+            dialog.ShowNonModal(FindForm(), delegate
             {
-                if (dialog.ShowDialog(this) == DialogResult.OK)
+                if (IsDisposed || Disposing) return;
+                dialog.Settings.SizeMode = settings.SizeMode;
+                if (session != null)
+                {
+                    nextConnectionSettings = dialog.Settings;
+                    SetStatus("串口设置将在下次连接时生效", Ui.Muted);
+                }
+                else
                 {
                     settings = dialog.Settings;
                     ShowIdleStatus();
                 }
-            }
+            });
         }
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
@@ -578,6 +632,8 @@ namespace SuperTerm
         {
             if (disposing)
             {
+                if (appearanceWindow != null) appearanceWindow.Close();
+                if (serialSettingsWindow != null) serialSettingsWindow.Close();
                 if (session != null) session.Stop();
                 monitor.Changed -= RefreshPorts;
                 tick.Dispose();
