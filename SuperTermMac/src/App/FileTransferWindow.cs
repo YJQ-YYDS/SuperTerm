@@ -807,7 +807,7 @@ internal sealed partial class MainWindow
                     if (!string.IsNullOrWhiteSpace(value)) details.Add(ProfileRow(label, new TextBlock { Text = value }));
             var properties = Dialog("文件属性", details.ToArray());
             ((StackPanel)properties.Content).Children.Add(Button("关闭", properties.Close));
-            await properties.ShowDialog(this);
+            await ShowToolWindow(properties, this);
         });
         void OpenSelected(ListBox list, RemoteFiles endpoint, NetworkProtocol transport, Action<string> browse)
         {

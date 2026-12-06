@@ -596,7 +596,7 @@ internal sealed partial class MainWindow
             dialog.MinWidth = 440;
             dialog.MinHeight = 330;
         }
-        await dialog.ShowDialog(owner);
+        await ShowToolWindow(dialog, owner);
     });
 }
 

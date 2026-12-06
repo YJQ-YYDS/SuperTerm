@@ -232,7 +232,7 @@ internal sealed partial class MainWindow
             }
             catch (Exception failure) { error.Text = failure.Message; }
         });
-        await dialog.ShowDialog(this);
+        await ShowToolWindow(dialog, this);
     });
 
     private static string[] AvailableSerialPorts() => OperatingSystem.IsMacOS()
@@ -281,10 +281,10 @@ internal sealed partial class MainWindow
             saved = new SerialSettings { Baud = original.Baud, DataBits = (int)bits.SelectedItem, Parity = (Parity)parity.SelectedItem,
                 StopBits = (StopBits)stop.SelectedItem, Flow = (Handshake)flow.SelectedItem, EncodingName = (string)encoding.SelectedItem,
                 Enter = (string)ending.SelectedItem, Echo = echo.IsChecked == true, Dtr = dtr.IsChecked == true, Rts = rts.IsChecked == true,
-                EnableIme = original.EnableIme };
+                EnableIme = original.EnableIme, SizeMode = original.SizeMode };
             dialog.Close();
         });
-        await dialog.ShowDialog(owner);
+        await ShowToolWindow(dialog, owner);
         return saved;
     }
 

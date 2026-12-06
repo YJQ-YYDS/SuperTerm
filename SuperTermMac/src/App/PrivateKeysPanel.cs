@@ -44,7 +44,7 @@ internal sealed partial class MainWindow
             var edit = Dialog("私钥备注", note);
             bool saved = false;
             AddDialogActions(edit, "保存", () => { saved = true; edit.Close(); });
-            await edit.ShowDialog(dialog);
+            await ShowToolWindow(edit, dialog);
             if (!saved) return;
             PrivateKeyStore.SetNote(row.Key.Reference, note.Text ?? "");
             Refresh();
@@ -67,7 +67,7 @@ internal sealed partial class MainWindow
         ((StackPanel)dialog.Content).Children.Add(buttons);
         search.TextChanged += (_, _) => Safe(Refresh);
         Refresh();
-        await dialog.ShowDialog(this);
+        await ShowToolWindow(dialog, this);
     });
 
     private sealed record KeyRow(PrivateKeyStore.Entry Key)

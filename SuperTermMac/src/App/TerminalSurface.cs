@@ -35,12 +35,37 @@ internal sealed partial class TerminalSurface : Control
     private bool boldText;
     private const double Padding = 10;
     private int scrollback;
+    private PixelSize? serialGrid;
+    private int serialColumnOffset, serialRowOffset;
     private int firstSelected = -1, lastSelected = -1;
     private bool selecting;
     private bool mouseMenuSuppressed;
     private int reportedMouseButton = -1;
     private int reportedMouseCell = -1;
     public bool SerialInput { get; set; }
+    public Action<string> SerialPaste { get; set; }
+    public Action<string> SerialReply { get; set; }
+    internal bool IsConnected => Send != null;
+    internal event Action<Size> SerialNativeSizeReported;
+    internal Action<string> SerialSizeAcknowledged { set => buffer.SerialSizeAcknowledged = value; }
+    internal Size SerialViewportSize => Viewport(Bounds.Size);
+    internal static bool IsUsableSerialSize(Size size) => size.Width >= 20 && size.Height >= 5;
+    internal bool CanSynchronizeSerialSize => IsConnected && !HasPendingShortcut && buffer.MouseMode == 0 &&
+        buffer.AtInputBoundary && TerminalPrompt.IsCleanPosixPrompt(buffer);
+    internal SerialSizeMode IdentifySerialPrompt(out string host)
+    {
+        host = null;
+        return IsConnected && !HasPendingShortcut && buffer.MouseMode == 0
+            ? SerialSizeSync.IdentifyPrompt(buffer, out host) : SerialSizeMode.Auto;
+    }
+    internal string ReadSerialPrompt() => SerialSizeSync.ReadPrompt(buffer);
+    internal void ResetSerialPasteMode() => buffer.ResetBracketedPaste();
+    internal void PinSerialSize(Size grid)
+    {
+        serialGrid = new PixelSize((int)grid.Width, (int)grid.Height);
+        ApplyGrid(serialGrid.Value.Width, serialGrid.Value.Height);
+        RevealSerialCursor();
+    }
     private readonly TerminalInputUndo undo;
     private TerminalHighlighter highlighter = new(true, true, "");
     private readonly Dictionary<Highlight, IBrush> highlightBrushes = new();
@@ -113,7 +138,18 @@ internal sealed partial class TerminalSurface : Control
         ClipToBounds = true;
         cellWidth = Text("M", Foreground, false).WidthIncludingTrailingWhitespace;
         undo = new TerminalInputUndo(buffer);
-        buffer.Reply = text => Send?.Invoke(text);
+        buffer.Reply = text => (SerialReply ?? Send)?.Invoke(text);
+        buffer.SizeReported = (columns, rows) =>
+        {
+            if (!SerialInput) return;
+            serialGrid = new PixelSize(columns, rows);
+            SerialNativeSizeReported?.Invoke(new Size(columns, rows));
+        };
+        buffer.TextSizeRequested = () =>
+        {
+            if (SerialInput && !buffer.Alternate && IsEffectivelyVisible && IsUsableSerialSize(SerialViewportSize))
+                PinSerialSize(SerialViewportSize);
+        };
         buffer.HistoryDiscarded = output.Add;
         shortcutTimer.Tick += (_, _) => AdvanceShortcutSequence();
         DetachedFromVisualTree += (_, _) => { if (Send == null) CancelShortcutSequence(null); };
@@ -201,21 +237,44 @@ internal sealed partial class TerminalSurface : Control
         LinesChanged?.Invoke();
         if (alternate != buffer.Alternate || shift != buffer.Shift) firstSelected = lastSelected = -1;
         scrollback = Math.Min(scrollback, buffer.HistoryCount);
+        RevealSerialCursor();
         InvalidateVisual();
     }
 
+    private Size Viewport(Size size) => new(
+        Math.Clamp((int)((size.Width - 2 * Padding) / cellWidth), 2, 400),
+        Math.Clamp((int)((size.Height - 2 * Padding) / LineHeight), 2, 200));
+
     protected override Size ArrangeOverride(Size size)
     {
-        int columns = Math.Clamp((int)((size.Width - 2 * Padding) / cellWidth), 2, 400);
-        int rows = Math.Clamp((int)((size.Height - 2 * Padding) / LineHeight), 2, 200);
+        var viewport = Viewport(size);
+        ApplyGrid(serialGrid?.Width ?? (int)viewport.Width, serialGrid?.Height ?? (int)viewport.Height);
+        RevealSerialCursor(viewport);
+        return size;
+    }
+
+    private void ApplyGrid(int columns, int rows)
+    {
         if (columns != buffer.Columns || rows != buffer.Rows)
         {
             firstSelected = lastSelected = -1;
             buffer.Resize(columns, rows);
+            scrollback = Math.Min(scrollback, buffer.HistoryCount);
             ResizeTerminal?.Invoke(columns, rows);
             LinesChanged?.Invoke();
+            InvalidateVisual();
         }
-        return size;
+    }
+
+    private void RevealSerialCursor(Size? viewport = null)
+    {
+        if (!SerialInput || scrollback != 0) return;
+        var size = viewport ?? SerialViewportSize;
+        int columns = (int)size.Width, rows = (int)size.Height;
+        serialColumnOffset = Math.Clamp(Math.Min(buffer.X, Math.Max(serialColumnOffset, buffer.X - columns + 1)),
+            0, Math.Max(0, buffer.Columns - columns));
+        serialRowOffset = Math.Clamp(Math.Min(buffer.Y, Math.Max(serialRowOffset, buffer.Y - rows + 1)),
+            0, Math.Max(0, buffer.Rows - rows));
     }
 
     public override void Render(DrawingContext context)
@@ -228,15 +287,18 @@ internal sealed partial class TerminalSurface : Control
         using var clip = context.PushClip(new Rect(size));
         context.FillRectangle(screenFill ?? Background, new Rect(size));
         int first = buffer.HistoryCount - scrollback;
-        for (int y = 0; y < buffer.Rows; y++)
+        int rowOffset = SerialInput && scrollback == 0 ? serialRowOffset : 0;
+        int columnOffset = SerialInput ? serialColumnOffset : 0;
+        var viewport = Viewport(size);
+        for (int y = rowOffset; y < Math.Min(buffer.Rows, rowOffset + (int)viewport.Height); y++)
         {
             var row = buffer.GetRow(first + y);
             var emphasis = buffer.Alternate ? null : highlighter.Find(row, row.Length);
-            double top = Padding + y * LineHeight;
-            for (int x = 0; x < row.Length; x++)
+            double top = Padding + (y - rowOffset) * LineHeight;
+            for (int x = columnOffset; x < Math.Min(row.Length, columnOffset + (int)viewport.Width); x++)
             {
                 var cell = row[x];
-                var point = new Point(Padding + x * cellWidth, top);
+                var point = new Point(Padding + (x - columnOffset) * cellWidth, top);
                 int index = (first + y) * buffer.Columns + x;
                 bool highlighted = firstSelected >= 0 && index >= Math.Min(firstSelected, lastSelected) &&
                     index <= Math.Max(firstSelected, lastSelected);
@@ -253,8 +315,8 @@ internal sealed partial class TerminalSurface : Control
             }
         }
         if (IsFocused && scrollback == 0 && buffer.CursorVisible)
-            context.DrawRectangle(new Pen(Foreground), new Rect(Padding + buffer.X * cellWidth,
-                Padding + buffer.Y * LineHeight, cellWidth, LineHeight - 1));
+            context.DrawRectangle(new Pen(Foreground), new Rect(Padding + (buffer.X - columnOffset) * cellWidth,
+                Padding + (buffer.Y - rowOffset) * LineHeight, cellWidth, LineHeight - 1));
     }
 
     private FormattedText Text(string text, IBrush ink, bool isBold) =>
@@ -292,6 +354,15 @@ internal sealed partial class TerminalSurface : Control
         if (e.Delta.Y != 0 && e.KeyModifiers == KeyModifiers.Meta)
         {
             ZoomRequested?.Invoke(Math.Sign(e.Delta.Y));
+            e.Handled = true;
+            return;
+        }
+        if (SerialInput && (e.Delta.X != 0 || e.KeyModifiers == KeyModifiers.Shift) && buffer.Columns > SerialViewportSize.Width)
+        {
+            double delta = e.Delta.X != 0 ? e.Delta.X : e.Delta.Y;
+            serialColumnOffset = Math.Clamp(serialColumnOffset + (int)Math.Round(delta * 3), 0,
+                buffer.Columns - (int)SerialViewportSize.Width);
+            InvalidateVisual();
             e.Handled = true;
             return;
         }
@@ -449,8 +520,10 @@ internal sealed partial class TerminalSurface : Control
     }
 
     private int CellIndex(Point point) =>
-        (buffer.HistoryCount - scrollback + Math.Clamp((int)((point.Y - Padding) / LineHeight), 0, buffer.Rows - 1)) *
-        buffer.Columns + Math.Clamp((int)((point.X - Padding) / cellWidth), 0, buffer.Columns - 1);
+        (buffer.HistoryCount - scrollback + Math.Clamp((int)((point.Y - Padding) / LineHeight) +
+            (SerialInput && scrollback == 0 ? serialRowOffset : 0), 0, buffer.Rows - 1)) *
+        buffer.Columns + Math.Clamp((int)((point.X - Padding) / cellWidth) +
+            (SerialInput ? serialColumnOffset : 0), 0, buffer.Columns - 1);
 
     public string Transcript() => ReadSelection(0, (buffer.HistoryCount + buffer.Rows) * buffer.Columns - 1).TrimEnd('\r', '\n');
     public TerminalOutputSnapshot ExportSnapshot() => output.Snapshot(Transcript());
@@ -545,14 +618,15 @@ internal sealed partial class TerminalSurface : Control
         if (clipboard == null) return;
         string text = await clipboard.TryGetTextAsync();
         if (string.IsNullOrEmpty(text)) return;
-        SendInput(buffer.BracketedPaste ? "\x1b[200~" + text + "\x1b[201~" : text.Replace("\r\n", "\n").Replace('\n', '\r'));
+        if (SerialInput || !buffer.BracketedPaste) text = text.Replace("\r\n", "\n").Replace('\n', '\r');
+        SendInput(buffer.BracketedPaste ? "\x1b[200~" + text + "\x1b[201~" : text, SerialInput);
     }
 
-    public void SendInput(string text)
+    public void SendInput(string text, bool paste = false)
     {
         ObserveShortcutInput(text);
         if (EnableInputUndo) undo.Record(text);
-        SendAutomationInput(text);
+        SendAutomationInput(text, paste);
     }
 
     private bool UndoInput()
@@ -562,11 +636,11 @@ internal sealed partial class TerminalSurface : Control
         return true;
     }
 
-    private void SendAutomationInput(string text)
+    private void SendAutomationInput(string text, bool paste = false)
     {
         firstSelected = lastSelected = -1;
         scrollback = 0;
-        Send?.Invoke(text);
+        (paste ? SerialPaste ?? Send : Send)?.Invoke(text);
         InvalidateVisual();
     }
 

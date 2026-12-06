@@ -87,7 +87,7 @@ internal sealed partial class MainWindow
             lines = value;
             dialog.Close();
         });
-        await dialog.ShowDialog(this);
+        await ShowToolWindow(dialog, this);
         if (lines == null) return;
         int executed = 0;
         foreach (var terminal in chosen.Select(tab => surfaces.GetValueOrDefault(tab)).OfType<TerminalSurface>())

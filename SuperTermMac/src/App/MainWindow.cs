@@ -664,9 +664,12 @@ internal sealed partial class MainWindow : Window
         public void Dispose() { timer.Stop(); connection.Stop(); }
     }
 
-    private void OpenSerial(SerialSettings settings, string preferredPort = null) => SafeAsync(async () =>
+    private Window serialConnectionWindow;
+
+    private void OpenSerial(SerialSettings settings, string preferredPort = null) => Safe(() =>
     {
         if (!OperatingSystem.IsMacOS()) throw new PlatformNotSupportedException("串口预览需要 macOS。");
+        if (serialConnectionWindow != null) { serialConnectionWindow.Activate(); return; }
         var ports = AvailableSerialPorts();
         if (ports.Length == 0) { status.Text = "未检测到可用的串口设备。"; return; }
         var device = Choices(ports, Math.Max(0, Array.IndexOf(ports, preferredPort)));
@@ -681,60 +684,18 @@ internal sealed partial class MainWindow : Window
             {
                 if (!int.TryParse(baud.Text, out int rate) || rate is < 1 or > 4000000) throw new ArgumentException("请输入有效的波特率。");
                 string port = (string)device.SelectedItem;
-                var connection = new SerialPort(port, rate, settings.Parity, settings.DataBits, settings.StopBits)
-                {
-                    Handshake = settings.Flow, DtrEnable = settings.Dtr, RtsEnable = settings.Rts,
-                    Encoding = settings.Encoding, WriteTimeout = 500
-                };
-                try { connection.Open(); }
-                catch { connection.Dispose(); throw; }
-                var (tab, surface) = AddTerminal(Path.GetFileName(port));
-                surface.SerialInput = true;
-                var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(35) };
-                void Fail(Exception failure)
-                {
-                    timer.Stop();
-                    surface.Send = null;
-                    if (connections.Remove(tab, out var lease)) lease.Dispose();
-                    SetTabState(tab, TabState.Disconnected);
-                    surface.Feed("\r\n[" + failure.Message + "]\r\n");
-                }
-                timer.Tick += (_, _) =>
-                {
-                    try { surface.Feed(connection.ReadExisting()); }
-                    catch (Exception failure) when (failure is IOException or InvalidOperationException) { Fail(failure); }
-                };
-                surface.Send = text =>
-                {
-                    try
-                    {
-                        string output = text.Replace("\r", settings.NewLine);
-                        connection.Write(output);
-                        if (settings.Echo) surface.Feed(text.Replace("\r", "\r\n"));
-                    }
-                    catch (Exception failure) when (failure is IOException or InvalidOperationException or TimeoutException) { Fail(failure); }
-                };
-                connections.Add(tab, new SerialLease(connection, timer));
-                var opened = new SessionProfile { IsSerial = true, Name = Path.GetFileName(port), ComPort = "COM65535", MacSerialPort = port, Serial = settings.Copy() };
-                opened.Serial.Baud = rate;
-                tabProfiles[tab] = opened;
-                SetTabState(tab, TabState.Ready);
-                RecordRecent(opened);
-                var backspace = new MenuItem { Header = "发送退格" };
-                backspace.Click += (_, _) => surface.SendInput("\x7f");
-                surface.ContextMenu.Items.Add(backspace);
-                timer.Start();
+                if (connections.Keys.Any(tab => tabProfiles.GetValueOrDefault(tab) is { IsSerial: true } profile &&
+                    profile.LocalSerialPort == port))
+                    throw new InvalidOperationException("此串口已在当前窗口打开。");
+                AttachSerial(port, rate, settings, port == preferredPort);
                 dialog.Close();
             }
             catch (Exception failure) { error.Text = failure.Message; }
         });
-        await dialog.ShowDialog(this);
+        serialConnectionWindow = dialog;
+        dialog.Closed += (_, _) => serialConnectionWindow = null;
+        dialog.Show(this);
     });
-
-    private sealed class SerialLease(SerialPort connection, DispatcherTimer timer) : IDisposable
-    {
-        public void Dispose() { timer.Stop(); connection.Dispose(); }
-    }
 
     private void OpenRdp(SessionProfile profile) => SafeAsync(() => OpenEmbeddedRdp(profile));
 
@@ -875,7 +836,7 @@ internal sealed partial class MainWindow : Window
             RefreshSessions();
             dialog.Close();
         }));
-        await dialog.ShowDialog(this);
+        await ShowToolWindow(dialog, this);
     });
 
     private static Control SessionHeader(string text, Control icon, double fontSize = 13)
@@ -913,7 +874,7 @@ internal sealed partial class MainWindow : Window
             }
             catch (Exception failure) { error.Text = failure.Message; }
         }));
-        await dialog.ShowDialog(this);
+        await ShowToolWindow(dialog, this);
     });
 
     private void DeleteSessionEntry(string folder, SessionProfile profile) => SafeAsync(async () =>
@@ -959,6 +920,14 @@ internal sealed partial class MainWindow : Window
         });
         RefreshSessions();
     });
+
+    private static Task ShowToolWindow(Window dialog, Window owner)
+    {
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        dialog.Closed += (_, _) => closed.TrySetResult();
+        dialog.Show(owner);
+        return closed.Task;
+    }
 
     private static Window Dialog(string title, params Control[] controls)
     {

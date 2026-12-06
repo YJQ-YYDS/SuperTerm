@@ -75,7 +75,7 @@ internal sealed partial class MainWindow
             var rename = Dialog("重命名连接记录", name);
             bool confirmed = false;
             AddDialogActions(rename, "保存", () => { confirmed = true; rename.Close(); });
-            await rename.ShowDialog(dialog);
+            await ShowToolWindow(rename, dialog);
             if (confirmed) { recent.Rename(item.Profile, name.Text?.Trim() ?? ""); Refresh(); }
         })));
         menu.Items.Add(Item("另存为…", () => { if (Selected() is { } item) { dialog.Close(); SaveSessionCopy(Resolve(item)); } }));
@@ -90,7 +90,7 @@ internal sealed partial class MainWindow
                 ProfileRow(profile.IsSerial ? "波特率" : "端口", new TextBlock { Text = (profile.IsSerial ? profile.Serial.Baud : profile.Port).ToString() }),
                 ProfileRow("用户名", new TextBlock { Text = profile.User }));
             ((StackPanel)properties.Content).Children.Add(Button("关闭", properties.Close));
-            await properties.ShowDialog(dialog);
+            await ShowToolWindow(properties, dialog);
         })));
         menu.Items.Add(Item("删除记录", () => Safe(() =>
         {
@@ -121,7 +121,7 @@ internal sealed partial class MainWindow
         buttons.Children.Add(Button("打开", Open));
         ((StackPanel)dialog.Content).Children.Add(buttons);
         Refresh();
-        await dialog.ShowDialog(this);
+        await ShowToolWindow(dialog, this);
     });
 
     private sealed record RecentRow(RecentConnection Entry)

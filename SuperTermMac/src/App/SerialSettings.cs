@@ -27,6 +27,7 @@ namespace SuperTerm
         [DataMember] public bool EnableIme = true;
         [DataMember] public string EncodingName = "UTF-8";
         [DataMember] public string Enter = "CR";
+        [DataMember(EmitDefaultValue = false)] public SerialSizeMode SizeMode;
 
         public static bool ValidEncoding(string name)
         {

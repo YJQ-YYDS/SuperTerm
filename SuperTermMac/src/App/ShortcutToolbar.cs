@@ -322,7 +322,7 @@ internal sealed partial class MainWindow
                 confirmed = true;
                 dialog.Close();
             });
-            await dialog.ShowDialog(this);
+            await ShowToolWindow(dialog, this);
             if (!confirmed) return;
             for (int index = 0; index < required.Length; index++) variables[required[index]] = inputs[index].Text;
         }
