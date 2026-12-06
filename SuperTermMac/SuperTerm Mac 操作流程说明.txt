@@ -1,0 +1,52 @@
+SuperTerm Mac 0.1.19 操作流程说明
+
+查看 Mac 型号和系统版本
+在屏幕左上角点「 → 关于本机」。显示 Apple 芯片（如 M1、M2、M3）的机器选 arm64，显示 Intel 处理器的机器选 x64。当前最低支持 macOS 12。
+
+一、使用预编译版，首次遇到拦截时手动打开
+
+1. 按 Mac 的芯片和系统版本选一个 ZIP 文件。
+
+   macOS 12 Monterey、13 Ventura、14 Sonoma
+   Intel       SuperTermMac-0.1.19-monterey-x64.zip
+   Apple 芯片  SuperTermMac-0.1.19-monterey-arm64.zip
+
+   macOS 15 Sequoia 及更新版本
+   Intel       SuperTermMac-0.1.19-x64.zip
+   Apple 芯片  SuperTermMac-0.1.19-arm64.zip
+
+2. 把 ZIP 下载到 Mac 本机，用 Finder 双击解压。打开解压出的目录，再双击 SuperTerm.app。
+3. 如果 macOS 拦截首次启动，关闭提示框并按系统版本操作。
+
+   macOS 12
+   打开「系统偏好设置 → 安全性与隐私 → 通用」，找到 SuperTerm 的提示，
+   点「仍要打开」，再在确认窗口点「打开」。也可以在 Finder 按住 Control
+   点击 SuperTerm.app，从菜单选择「打开」，然后在弹窗里确认。
+
+   macOS 13 及更新版本
+   打开「系统设置 → 隐私与安全性」，向下滚动到「安全性」，找到 SuperTerm
+   的提示，点「仍要打开」并按系统提示确认。
+
+   如果找不到「仍要打开」，先在 Finder 再尝试双击一次 SuperTerm.app，
+   然后回到对应的设置页面查看。升级后系统可能对新版再次提示。
+
+二、在 Mac 本机编译并临时签名
+
+1. 把同一批次的 Build-SuperTerm.command 和 SuperTermMac-source.zip
+   放到 Mac 的「下载」目录。源码 ZIP 可以直接使用，保持压缩即可。
+2. 打开 Mac 的「终端」，粘贴下面这一行并按回车。
+
+   /bin/bash "$HOME/Downloads/Build-SuperTerm.command"
+
+3. 脚本会自动识别 Intel 或 Apple 芯片。macOS 12–14 会构建兼容版，
+   macOS 15 及更新版本会构建标准版。首次运行需要联网下载工具和依赖。
+   脚本会复用随源码包提供的远程桌面组件，再编译主程序和终端助手并临时签名。
+4. 看到「本机构建和临时签名完成」后，Finder 会选中生成的 SuperTerm.app。
+   首次安装的默认路径为 ~/Applications/SuperTerm.app。此前只有一个
+   SuperTerm Local.* 安装副本时，构建程序会在原位置更新它。
+5. 后续更新时，将新版 Build-SuperTerm.command 和新版 SuperTermMac-source.zip
+   放在同一个目录，覆盖原来的这两个文件，然后再次运行脚本。如果旧版还开着，
+   按 ⌘Q 退出，脚本会继续安装。编译和签名校验成功后会自动替换应用。会话、
+   快捷命令和设置存放在独立的用户数据目录，可继续使用。
+6. 构建过程中如果出现黄色警告，以末尾的结果为准。看到完成提示和应用路径，
+   就可以打开应用。若脚本退出并显示红色错误，保留终端最后几行便于排查。
