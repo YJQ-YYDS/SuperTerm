@@ -1,0 +1,14 @@
+[package]
+name = "superterm-rdp"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+ironrdp = { git = "https://github.com/Devolutions/IronRDP.git", rev = "2c1f25d0208a1417834e738da0b3aea5de1be1bc", features = ["client", "client-clipboard", "cliprdr", "core", "rustls", "input"] }
+ironrdp-tls = { git = "https://github.com/Devolutions/IronRDP.git", rev = "2c1f25d0208a1417834e738da0b3aea5de1be1bc", features = ["rustls-verifier"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+sha2 = "0.10"
