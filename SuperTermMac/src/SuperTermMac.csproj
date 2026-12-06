@@ -1,0 +1,68 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework Condition="'$(SuperTermMonterey)' != 'true'">net10.0</TargetFramework>
+    <TargetFramework Condition="'$(SuperTermMonterey)' == 'true'">net8.0</TargetFramework>
+    <RootNamespace>SuperTerm</RootNamespace>
+    <AssemblyName>SuperTerm</AssemblyName>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <DefaultItemExcludes>$(DefaultItemExcludes);WindowsSource/**;.tools/**;dist/**</DefaultItemExcludes>
+    <Version>0.1.19</Version>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="WindowsSource/src/TerminalBuffer.cs" Link="Core/TerminalBuffer.cs" />
+    <Compile Include="WindowsSource/src/CommandShortcutStore.cs" Link="Core/CommandShortcutStore.cs" />
+    <Compile Include="WindowsSource/src/ShortcutTerminalFlow.cs" Link="Core/ShortcutTerminalFlow.cs" />
+    <Compile Include="WindowsSource/src/TerminalInputUndo.cs" Link="Core/TerminalInputUndo.cs" />
+    <Compile Include="WindowsSource/src/Profiles.cs" Link="Core/Profiles.cs" />
+    <Compile Include="WindowsSource/src/SessionCatalog.cs" Link="Core/SessionCatalog.cs" />
+    <Compile Include="WindowsSource/src/SessionCatalogExchange.cs" Link="Core/SessionCatalogExchange.cs" />
+    <Compile Include="WindowsSource/src/SessionArchive.cs" Link="Core/SessionArchive.cs" />
+    <Compile Include="WindowsSource/src/PrivateKeyStore.cs" Link="Core/PrivateKeyStore.cs" />
+    <Compile Include="WindowsSource/src/XshellSessionImport.cs" Link="Core/XshellSessionImport.cs" />
+    <Compile Include="WindowsSource/src/ExternalSessionImport.cs" Link="Core/ExternalSessionImport.cs" />
+    <Compile Include="WindowsSource/src/ExternalSessionExport.cs" Link="Core/ExternalSessionExport.cs" />
+    <Compile Include="WindowsSource/src/MfaStore.cs" Link="Core/MfaStore.cs" />
+    <Compile Include="WindowsSource/src/MfaMigration.cs" Link="Core/MfaMigration.cs" />
+    <Compile Include="WindowsSource/src/TelnetTerminal.cs" Link="Core/TelnetTerminal.cs" />
+    <Compile Include="WindowsSource/src/SshForwardRoute.cs" Link="Core/SshForwardRoute.cs" />
+    <Compile Include="WindowsSource/src/SharedSftpClient.cs" Link="Core/SharedSftpClient.cs" />
+    <Compile Include="WindowsSource/src/ZmodemWire.cs" Link="Core/ZmodemWire.cs" />
+    <Compile Include="WindowsSource/src/ZmodemTransfer.cs" Link="Core/ZmodemTransfer.cs" />
+    <Compile Include="WindowsSource/src/JumpServerFiles.cs" Link="Core/JumpServerFiles.cs" />
+    <Compile Include="WindowsSource/src/JumpServerSession.cs" Link="Core/JumpServerSession.cs" />
+    <Compile Include="WindowsSource/src/JumpServerSftpTransfer.cs" Link="Core/JumpServerSftpTransfer.cs" />
+    <Compile Include="WindowsSource/src/JumpFileTransfer.cs" Link="Core/JumpFileTransfer.cs" />
+    <Compile Include="WindowsSource/src/RemoteFiles.cs" Link="Core/RemoteFiles.cs" />
+    <Compile Include="WindowsSource/src/RemoteFileActions.cs" Link="Core/RemoteFileActions.cs" />
+    <Compile Include="WindowsSource/src/RecentConnections.cs" Link="Core/RecentConnections.cs" />
+    <Compile Include="WindowsSource/src/SftpConnectionCache.cs" Link="Core/SftpConnectionCache.cs" />
+    <Compile Include="WindowsSource/src/WindowsRemoteDesktop.cs" Link="Core/RdpFile.cs" />
+    <PackageReference Include="SSH.NET" Version="2026.0.1" />
+    <PackageReference Include="System.IO.Ports" Version="10.0.0" Condition="'$(TargetFramework)' != 'net8.0'" />
+    <PackageReference Include="System.IO.Ports" Version="8.0.0" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" Condition="'$(TargetFramework)' == 'net8.0'" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="10.0.0" Condition="'$(TargetFramework)' != 'net8.0'" />
+    <PackageReference Include="BouncyCastle.Cryptography" Version="2.7.0" />
+    <PackageReference Include="Avalonia.Desktop" Version="11.3.23" />
+    <PackageReference Include="Avalonia.Controls.ColorPicker" Version="11.3.23" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.23" />
+    <PackageReference Include="SharpZipLib" Version="1.4.2" />
+    <PackageReference Include="ZXing.Net" Version="0.16.11" />
+  </ItemGroup>
+  <!-- The .NET 8 bundler runs codesign itself. Remove any existing Mach-O signature
+       from its intermediate host so that signing the completed file cannot collide. -->
+  <Target Name="PrepareMacBundleHost" BeforeTargets="GenerateSingleFileBundle"
+          DependsOnTargets="PrepareForBundle"
+          Condition="'$(NETCoreSdkVersion)' != '' and $(NETCoreSdkVersion.StartsWith('8.')) and $([MSBuild]::IsOSPlatform('OSX')) and '$(PublishSingleFile)' == 'true'">
+    <ItemGroup>
+      <_MacBundleHost Include="@(FilesToBundle)" Condition="'%(FilesToBundle.RelativePath)' == '$(AppHostFile)'" />
+    </ItemGroup>
+    <Error Condition="'@(_MacBundleHost->Count())' != '1'" Text="Could not locate the single-file macOS app host." />
+    <PropertyGroup>
+      <_MacBundleHostPath>@(_MacBundleHost->'%(FullPath)')</_MacBundleHostPath>
+    </PropertyGroup>
+    <Exec EnvironmentVariables="SUPERTERM_BUNDLE_HOST=$(_MacBundleHostPath)"
+          Command="if /usr/bin/codesign --display &quot;$SUPERTERM_BUNDLE_HOST&quot; &gt;/dev/null 2&gt;&amp;1; then /usr/bin/codesign --remove-signature &quot;$SUPERTERM_BUNDLE_HOST&quot;; fi" />
+  </Target>
+</Project>
