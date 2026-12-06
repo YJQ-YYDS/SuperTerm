@@ -1,8 +1,8 @@
 # SuperTerm
 
-当前版本为 **Windows 1.4.66** 和 **macOS 0.1.19**。SuperTerm 支持本地终端、SSH、Telnet、串口、远程桌面、双栏文件传输及快捷命令。
+当前版本为 **Windows 1.4.71** 和 **macOS 0.1.20**。SuperTerm 支持本地终端、SSH、Telnet、串口、远程桌面、双栏文件传输及快捷命令。
 
-[下载 Windows 和 Mac 版本](https://github.com/YJQ-YYDS/SuperTerm/releases/tag/v1.4.66)
+[下载 Windows 和 Mac 版本](https://github.com/YJQ-YYDS/SuperTerm/releases/tag/v1.4.71)
 
 ## Windows
 
@@ -20,8 +20,8 @@
 
 | macOS | Apple 芯片 | Intel |
 | --- | --- | --- |
-| 12 Monterey、13 Ventura、14 Sonoma | `SuperTermMac-0.1.19-monterey-arm64.zip` | `SuperTermMac-0.1.19-monterey-x64.zip` |
-| 15 Sequoia 及更新版本 | `SuperTermMac-0.1.19-arm64.zip` | `SuperTermMac-0.1.19-x64.zip` |
+| 12 Monterey、13 Ventura、14 Sonoma | [Apple 芯片兼容包](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.4.71/SuperTermMac-0.1.20-monterey-arm64.zip) | [Intel 兼容包](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.4.71/SuperTermMac-0.1.20-monterey-x64.zip) |
+| 15 Sequoia 及更新版本 | [Apple 芯片标准包](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.4.71/SuperTermMac-0.1.20-arm64.zip) | [Intel 标准包](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.4.71/SuperTermMac-0.1.20-x64.zip) |
 
 首次打开若遇到 macOS 拦截，尝试启动一次，再到「系统设置 → 隐私与安全性 → 安全性」选择「仍要打开」。macOS 12 可在「系统偏好设置 → 安全性与隐私 → 通用」放行，或在 Finder 按住 Control 点击应用并选择「打开」。
 
@@ -38,6 +38,12 @@
 4. 更新时将同一批次的新脚本和源码 ZIP 放到原目录，再次运行脚本。若旧版正在运行，按 `⌘Q` 后脚本会继续替换应用。会话、快捷命令和设置保存在用户数据目录。
 
 [Mac 操作流程说明](SuperTermMac/SuperTerm%20Mac%20%E6%93%8D%E4%BD%9C%E6%B5%81%E7%A8%8B%E8%AF%B4%E6%98%8E.txt) · [Mac 功能和开发文档](SuperTermMac/src/README.md)
+
+## Console 与窗口操作
+
+Windows 和 macOS 的 Console 可在空白 Linux Shell 提示符下同步终端尺寸，窗口大小或字号变化后会自动更新。同步命令的回显会隐藏，设备日志继续显示。OpenWrt 的 BusyBox ash 支持备用同步方式。
+
+串口粘贴分段发送，退格按钮支持长按。快捷命令编辑、会话设置和最近连接等窗口打开后，仍可切回终端复制输出或继续操作。
 
 ## Windows 功能说明
 
