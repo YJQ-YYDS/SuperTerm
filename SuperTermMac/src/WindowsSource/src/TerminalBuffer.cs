@@ -43,6 +43,7 @@ namespace SuperTerm
         public int X { get; private set; }
         public int Y { get; private set; }
         public bool AtWrapBoundary { get { return pendingWrap; } }
+        public bool AtInputBoundary { get { return state == ParseState.Normal && highSurrogate == '\0'; } }
         public int FirstDirtyRow { get; private set; }
         public int LastDirtyRow { get; private set; }
         public bool ScreenCleared { get; private set; }
@@ -53,11 +54,14 @@ namespace SuperTerm
         public bool CursorVisible { get; private set; }
         public bool ApplicationCursor { get; private set; }
         public bool BracketedPaste { get; private set; }
+        public void ResetBracketedPaste() { BracketedPaste = false; }
         public int MouseMode { get; private set; }
         public bool SgrMouse { get; private set; }
         public string ReportedWorkingDirectory;
         public Action<string> Reply;
         public Action<int, int> SizeReported;
+        public Action TextSizeRequested;
+        public Action<string> SerialSizeAcknowledged;
         public Action<Cell[], bool> HistoryDiscarded;
 
         public TerminalBuffer(int columns, int rows)
@@ -313,6 +317,12 @@ namespace SuperTerm
         {
             if (osc.Length > 4096) return;
             string value = osc.ToString();
+            const string serialSizePrefix = "1337;STSize=";
+            if (SerialSizeAcknowledged != null && value.StartsWith(serialSizePrefix, StringComparison.Ordinal))
+            {
+                SerialSizeAcknowledged(value.Substring(serialSizePrefix.Length));
+                return;
+            }
             if (value.StartsWith("7;", StringComparison.Ordinal))
             {
                 Uri directory;
@@ -487,6 +497,7 @@ namespace SuperTerm
                 case 't':
                     if (args[0] == 18 && Reply != null)
                     {
+                        if (TextSizeRequested != null) TextSizeRequested();
                         if (SizeReported != null) SizeReported(Columns, Rows);
                         Reply(String.Format(CultureInfo.InvariantCulture, "\x1b[8;{0};{1}t", Rows, Columns));
                     }
