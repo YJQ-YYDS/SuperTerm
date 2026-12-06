@@ -81,8 +81,46 @@ foreach ($package in $dependencies.Keys) {
 }
 $notices = Join-Path $PSScriptRoot 'THIRD-PARTY-NOTICES.txt'
 if (Test-Path -LiteralPath $notices) { $compilerArgs += "/resource:$notices,SuperTerm.ThirdPartyNotices.txt" }
-& $compiler @compilerArgs @sources
-if ($LASTEXITCODE -ne 0) {
-    throw 'SuperTerm compilation failed.'
+$sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10'
+$sdkInclude = Get-ChildItem -LiteralPath (Join-Path $sdkRoot 'Include') -Directory |
+    Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'cppwinrt\winrt\windows.graphics.capture.h') } |
+    Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+$vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+if (!$sdkInclude -or !(Test-Path -LiteralPath $vswhere)) {
+    throw 'Visual C++ Build Tools and a Windows SDK with C++/WinRT are required.'
+}
+$visualStudio = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+if (!$visualStudio) { throw 'Visual C++ Build Tools for x86 and x64 are required.' }
+$vc = Get-ChildItem -LiteralPath (Join-Path $visualStudio 'VC\Tools\MSVC') -Directory |
+    Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1
+if (!$sdkInclude -or !$vc) { throw 'Visual C++ Build Tools and a Windows SDK with C++/WinRT are required.' }
+$sdkLib = Join-Path (Join-Path $sdkRoot 'Lib') $sdkInclude.Name
+$scratch = Join-Path ([IO.Path]::GetTempPath()) ('SuperTerm-build-' + [Guid]::NewGuid().ToString('N'))
+[void](New-Item -ItemType Directory -Path $scratch)
+try {
+    foreach ($architecture in @('x86', 'x64')) {
+        $nativeCompiler = Join-Path $vc.FullName "bin\Hostx64\$architecture\cl.exe"
+        $library = Join-Path $scratch "WindowCapture-$architecture.dll"
+        $nativeArgs = @('/nologo', '/std:c++17', '/EHsc', '/MT', '/O2', '/LD', '/W4',
+            ('/I' + (Join-Path $vc.FullName 'include')))
+        foreach ($folder in @('um', 'shared', 'ucrt', 'cppwinrt', 'winrt')) {
+            $nativeArgs += '/I' + (Join-Path $sdkInclude.FullName $folder)
+        }
+        $nativeArgs += @("/Fo$scratch\WindowCapture-$architecture.obj", (Join-Path $PSScriptRoot 'src\WindowCapture.cpp'),
+            '/link', "/out:$library", "/implib:$scratch\WindowCapture-$architecture.lib", '/MANIFEST:NO', 'd3d11.lib', 'windowsapp.lib',
+            ('/libpath:' + (Join-Path $vc.FullName "lib\$architecture")),
+            ('/libpath:' + (Join-Path $sdkLib "um\$architecture")),
+            ('/libpath:' + (Join-Path $sdkLib "ucrt\$architecture")))
+        & $nativeCompiler @nativeArgs | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Window capture compilation failed for $architecture." }
+        $compilerArgs += "/resource:$library,SuperTerm.WindowCapture-$architecture.dll"
+    }
+    & $compiler @compilerArgs @sources
+    if ($LASTEXITCODE -ne 0) { throw 'SuperTerm compilation failed.' }
+} finally {
+    if (Test-Path -LiteralPath $scratch) {
+        Get-ChildItem -LiteralPath $scratch -File | Remove-Item
+        Remove-Item -LiteralPath $scratch
+    }
 }
 Write-Output $output

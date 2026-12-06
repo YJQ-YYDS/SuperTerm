@@ -1,18 +1,45 @@
-# SuperTerm 1.4.33
+# SuperTerm
 
-发布日期为 2026-12-03。
+当前版本为 **Windows 1.4.66** 和 **macOS 0.1.19**。SuperTerm 支持本地终端、SSH、Telnet、串口、远程桌面、双栏文件传输及快捷命令。
 
-## 运行
+[下载 Windows 和 Mac 版本](https://github.com/YJQ-YYDS/SuperTerm/releases/tag/v1.4.66)
 
-将 `SuperTerm.exe` 复制到目标电脑并双击运行。程序依赖随 EXE 内置，分发只需这个文件。系统范围为 Windows 10 1809 或更新版本及 Windows 11。本地交互终端使用 Windows 自带的 ConPTY，USB 转串口设备使用 Windows 已识别的 COM 口及其驱动。
+## Windows
 
-首次运行会在当前用户的开始菜单创建快捷方式，按 Win 键搜索 `SuperTerm` 即可打开。齿轮设置中的「Windows 搜索 → 添加到开始菜单」位于「开机自启」上方。取消勾选并点「应用」会移除该快捷方式，重启后仍保持关闭。
+下载发布附件中的 `SuperTerm.exe`，双击运行。支持 Windows 10 1809 及以上和 Windows 11。应用以单个 EXE 分发。
 
-多个版本共存时，快捷方式优先保留已登记且文件仍存在的最高版本。打开新版会更新入口，打开采用此规则的旧版时入口仍指向新版。移动 EXE 后，从新位置运行一次即可修复失效的快捷方式。
+「设置 → 使用说明」提供键盘快捷键、会话管理、快捷命令与终端流程、文件传输、MFA、录制及 TXT 导出的说明。
 
-「设置 → Windows → 打开数据目录」可在资源管理器中定位当前用户的 SuperTerm 数据。手动清理前请先退出程序。
+首次运行可从 Windows 开始菜单搜索 SuperTerm。可在「设置 → Windows」关闭「添加到开始菜单」，或点击「打开数据目录」查看会话、偏好与应用数据。
 
-## 使用
+## macOS
+
+### 方式一 · 下载预编译版
+
+在「 → 关于本机」查看系统版本和芯片，下载对应 ZIP，用 Finder 解压后双击 `SuperTerm.app`。
+
+| macOS | Apple 芯片 | Intel |
+| --- | --- | --- |
+| 12 Monterey、13 Ventura、14 Sonoma | `SuperTermMac-0.1.19-monterey-arm64.zip` | `SuperTermMac-0.1.19-monterey-x64.zip` |
+| 15 Sequoia 及更新版本 | `SuperTermMac-0.1.19-arm64.zip` | `SuperTermMac-0.1.19-x64.zip` |
+
+首次打开若遇到 macOS 拦截，尝试启动一次，再到「系统设置 → 隐私与安全性 → 安全性」选择「仍要打开」。macOS 12 可在「系统偏好设置 → 安全性与隐私 → 通用」放行，或在 Finder 按住 Control 点击应用并选择「打开」。
+
+### 方式二 · 在 Mac 本机编译并临时签名
+
+1. 从同一发布页下载 `Build-SuperTerm.command` 和 `SuperTermMac-source.zip`，放在 Mac 的「下载」目录。保持源码 ZIP 压缩。
+2. 打开「终端」，运行以下命令。首次运行需要联网下载构建依赖。
+
+   ```sh
+   /bin/bash "$HOME/Downloads/Build-SuperTerm.command"
+   ```
+
+3. 脚本会自动选择芯片架构和系统兼容版本。编译和签名验证成功后，Finder 会定位到应用。首次安装的默认路径是 `~/Applications/SuperTerm.app`。
+4. 更新时将同一批次的新脚本和源码 ZIP 放到原目录，再次运行脚本。若旧版正在运行，按 `⌘Q` 后脚本会继续替换应用。会话、快捷命令和设置保存在用户数据目录。
+
+[Mac 操作流程说明](SuperTermMac/SuperTerm%20Mac%20%E6%93%8D%E4%BD%9C%E6%B5%81%E7%A8%8B%E8%AF%B4%E6%98%8E.txt) · [Mac 功能和开发文档](SuperTermMac/src/README.md)
+
+## Windows 功能说明
 
 - 点击「新窗口」左侧的 MFA 按钮，按钮下方会显示账号卡片。单击验证码即可复制，点击「二维码」可让其他设备扫码添加。添加账号时支持扫描屏幕，遇到多个二维码时可拖动框选，也可读取图片、粘贴 otpauth 链接或填写 Base32 密钥。
 - MFA 账号通过 Windows DPAPI 在本机加密保存。迁移时可导出独立的 AES-256-GCM 加密备份（`.stmfa`），并在另一台电脑上使用相同口令导入。
@@ -25,7 +52,7 @@
 - 最近连接右键支持打开、重命名、另存为、查看属性和删除记录。最近连接与会话树均支持 Ctrl+单击多选后右键删除。最近连接还提供“清空记录”按钮。
 - SSH 会话的密码可留空，也可使用当前 Windows 账户加密保存。密钥管理支持按名称和备注搜索。
 - 快速命令栏、本地终端和 SSH 终端在输入空格后提示下一项参数。在 SSH 终端右键选择「Linux 命令提示」可查看示例。
-- 顶部「快速命令」支持输入 `sftp`、`ftp` 或 `scp`，按「协议 [用户名@]主机 [端口]」填写。输入空格后会提示下一项参数，执行后打开文件传输标签。
+- 顶部「快速命令」支持在下拉框选择 SSH、Telnet、SFTP、FTP、SCP 或 RDP，并按「[用户名@]主机 [端口]」填写。输入空格后会提示下一项参数，执行后打开文件传输标签。
 - 「设置 → 终端操作」可填写或浏览选择本地终端默认目录。设置适用于新开的本地或管理员终端。留空或目录不可访问时，终端从 Windows 用户目录启动。
 - 右键标签栏的「+」可打开 CMD、Windows PowerShell、PowerShell 7 或 WSL。「设置 → 本地与回滚」可指定默认 Shell 和每个终端保留的回滚行数（0–20,000）。WSL 使用 Windows 已配置的默认发行版。
 - 右键本地标签选择「复制本地终端」会新开当前 Shell，包括从 CMD 手动进入的 Windows PowerShell 或 PowerShell 7。单击「+」按设置打开默认 Shell。
@@ -37,7 +64,7 @@
 - 修正下拉框在窗口打开和焦点切换时可能出现的黑色边线。
 - 最大化时，窗口外框与内容贴合当前显示器的工作区，消除状态栏下方的黑条并为 Windows 任务栏保留空间。
 - 终端底部可保存常用命令，点击后把命令填到当前终端的光标位置，按回车执行。名称留空时显示命令原文。拖动按钮可排序，横向滚动可查看更多命令。「设置 → 终端操作」支持隐藏快捷命令栏，也可打开快捷命令管理进行拖拽排序、搜索及 JSON 导入导出。
-- 快捷命令管理中可单选、Ctrl 多选或 Shift 连选，再点「导出 → 导出所选」，也可导出全部普通快捷命令。右击终端底部的快捷命令可直接导出该条。单条文件默认名为 `命令名称-快捷命令_yyyy-MM-dd.json`，多选或全部导出的默认名为 `SuperTerm快捷命令_yyyy-MM-dd.json`。
+- 快捷命令管理中可单选、Ctrl 多选或 Shift 连选，再点「导出 → 导出所选」，也可导出全部普通快捷命令。右击终端底部的快捷命令可直接导出该条。单条文件默认名为 `命令名称-快捷命令_yyyy-MM-dd_HH-mm-ss.json`，多选或全部导出的默认名为 `SuperTerm快捷命令_yyyy-MM-dd_HH-mm-ss.json`。
 - 添加或编辑快捷命令时可勾选「点击后自动执行（免回车）」，默认不勾选。启用后会随命令发送回车，当前命令行有输入时需先清空。
 - 勾选「多条命令」后可用换行、英文分号或中文分号分隔。编辑框左侧用行号标记实际行，用蓝色 ↳ 标记同一行的自动折行。终端返回可识别的提示符后发送下一条，按 Esc 或 Ctrl+C 可停止发送。启用变量识别后，命令中的 $SN 等大写变量会高亮，下方自动显示同名输入框。填入固定值可直接使用，留空会在发送前询问。
 - 右击底部快捷命令栏的空白处可打开「快捷命令管理」。启用「终端流程」时，点击快捷项会自动开始。「多条命令」和「点击后自动执行」标灰。切换为密码认证时，普通命令的选项标灰。旧版 Shell 快捷项可在编辑器中查看并改成普通命令或终端流程。
@@ -80,9 +107,10 @@
 
 ## 项目文件
 
-- `SuperTerm.exe` 是可直接分发的便携版。
-- `src` 包含 C# 源码、Windows 清单和程序图标。
-- `build.ps1` 用来构建单文件 EXE。构建机需要 Windows .NET Framework C# 编译器和 NuGet CLI。构建脚本会在依赖缺失时使用 NuGet 恢复。可用 `-FrameworkReferences` 指定 .NET Framework 4.7.2 引用目录，用 `-PackagesDirectory` 指定依赖目录。
+- Releases 中的 `SuperTerm.exe` 是可直接分发的 Windows 便携版。
+- `src` 包含 Windows 源码、清单、程序图标和录制组件源码。
+- `SuperTermMac/src` 包含 Mac 应用、终端助手和远程桌面组件源码。
+- `build.ps1` 用来构建单文件 EXE。构建机需要 Windows .NET Framework C# 编译器、NuGet CLI、Visual C++ x86/x64 Build Tools 和含 C++/WinRT 的 Windows SDK。构建脚本会在依赖缺失时使用 NuGet 恢复。可用 `-FrameworkReferences` 指定 .NET Framework 4.7.2 引用目录，用 `-PackagesDirectory` 指定依赖目录。
 - `THIRD-PARTY-NOTICES.txt` 包含随程序分发的第三方许可。
 
 ## 验证范围
