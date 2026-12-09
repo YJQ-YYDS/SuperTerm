@@ -1,12 +1,12 @@
 # SuperTerm
 
-当前版本为 **Windows 1.4.71** 和 **macOS 0.1.20**。SuperTerm 支持本地终端、SSH、Telnet、串口、远程桌面、双栏文件传输及快捷命令。
+更新日期为 **2026-12-09**。当前版本为 **Windows 1.5.11**、**macOS 0.2.9** 和 **Android 0.4.13**。SuperTerm 支持本地终端、SSH、Telnet、串口、远程桌面、双栏文件传输及快捷命令。
 
-[下载 Windows 和 Mac 版本](https://github.com/YJQ-YYDS/SuperTerm/releases/tag/v1.4.71)
+[下载三平台最新版](https://github.com/YJQ-YYDS/SuperTerm/releases/latest) · [本版本源码](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.5.11/SuperTerm-project-source.zip)
 
 ## Windows
 
-下载发布附件中的 `SuperTerm.exe`，双击运行。支持 Windows 10 1809 及以上和 Windows 11。应用以单个 EXE 分发。
+下载发布附件中的 `SuperTerm-1.5.11.exe`，双击运行。支持 Windows 10 1809 及以上和 Windows 11。应用以单个 EXE 分发。
 
 「设置 → 使用说明」提供键盘快捷键、会话管理、快捷命令与终端流程、文件传输、MFA、录制及 TXT 导出的说明。
 
@@ -20,24 +20,26 @@
 
 | macOS | Apple 芯片 | Intel |
 | --- | --- | --- |
-| 12 Monterey、13 Ventura、14 Sonoma | [Apple 芯片兼容包](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.4.71/SuperTermMac-0.1.20-monterey-arm64.zip) | [Intel 兼容包](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.4.71/SuperTermMac-0.1.20-monterey-x64.zip) |
-| 15 Sequoia 及更新版本 | [Apple 芯片标准包](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.4.71/SuperTermMac-0.1.20-arm64.zip) | [Intel 标准包](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.4.71/SuperTermMac-0.1.20-x64.zip) |
+| 12 Monterey、13 Ventura、14 Sonoma | [Apple 芯片兼容包](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.5.11/SuperTermMac-0.2.9-monterey-arm64.zip) | [Intel 兼容包](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.5.11/SuperTermMac-0.2.9-monterey-x64.zip) |
+| 15 Sequoia 及更新版本 | [Apple 芯片标准包](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.5.11/SuperTermMac-0.2.9-arm64.zip) | [Intel 标准包](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.5.11/SuperTermMac-0.2.9-x64.zip) |
 
 首次打开若遇到 macOS 拦截，尝试启动一次，再到「系统设置 → 隐私与安全性 → 安全性」选择「仍要打开」。macOS 12 可在「系统偏好设置 → 安全性与隐私 → 通用」放行，或在 Finder 按住 Control 点击应用并选择「打开」。
 
 ### 方式二 · 在 Mac 本机编译并临时签名
 
-1. 从同一发布页下载 `Build-SuperTerm.command` 和 `SuperTermMac-source.zip`，放在 Mac 的「下载」目录。保持源码 ZIP 压缩。
-2. 打开「终端」，运行以下命令。首次运行需要联网下载构建依赖。
+1. 下载并解压一键编译包，运行目录内的 Build-SuperTerm.command。[下载 macOS 本地编译包](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.5.11/SuperTermMac-0.2.9-local-build.zip)
+2. 首次构建需要联网获取依赖。脚本自动选择芯片和系统兼容版本，在编译及临时签名后由 Finder 定位应用。默认安装到 ~/Applications/SuperTerm.app。
+3. 更新时解压新版编译包，再次运行其中的脚本。若旧版正在运行，先按 ⌘Q 退出。
 
-   ```sh
-   /bin/bash "$HOME/Downloads/Build-SuperTerm.command"
-   ```
+[Mac 操作流程说明](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.5.11/SuperTermMac-Usage.txt)
 
-3. 脚本会自动选择芯片架构和系统兼容版本。编译和签名验证成功后，Finder 会定位到应用。首次安装的默认路径是 `~/Applications/SuperTerm.app`。
-4. 更新时将同一批次的新脚本和源码 ZIP 放到原目录，再次运行脚本。若旧版正在运行，按 `⌘Q` 后脚本会继续替换应用。会话、快捷命令和设置保存在用户数据目录。
+## Android
 
-[Mac 操作流程说明](SuperTermMac/SuperTerm%20Mac%20%E6%93%8D%E4%BD%9C%E6%B5%81%E7%A8%8B%E8%AF%B4%E6%98%8E.txt) · [Mac 功能和开发文档](SuperTermMac/src/README.md)
+下载 APK 后按系统提示安装。需要 Android 9 或更新版本，支持运行 APK 的鸿蒙设备可试用。支持会话管理、SSH、Telnet、SFTP、RDP、快捷命令、本地终端和 MFA。窄屏可切换会话与终端，宽屏支持并排显示。[下载 Android 0.4.13](https://github.com/YJQ-YYDS/SuperTerm/releases/download/v1.5.11/SuperTerm-Android-0.4.13.apk)
+
+## 软件更新
+
+三平台公开版可在设置中查看当前版本说明，通过「检测更新」打开 GitHub 发布页。Android 公开版使用 LibreSpeed 公共测速节点。
 
 ## Console 与窗口操作
 
@@ -113,7 +115,7 @@ Windows 和 macOS 的 Console 可在空白 Linux Shell 提示符下同步终端�
 
 ## 项目文件
 
-- Releases 中的 `SuperTerm.exe` 是可直接分发的 Windows 便携版。
+- Releases 中的 `SuperTerm-1.5.11.exe` 是可直接分发的 Windows 便携版。
 - `src` 包含 Windows 源码、清单、程序图标和录制组件源码。
 - `SuperTermMac/src` 包含 Mac 应用、终端助手和远程桌面组件源码。
 - `build.ps1` 用来构建单文件 EXE。构建机需要 Windows .NET Framework C# 编译器、NuGet CLI、Visual C++ x86/x64 Build Tools 和含 C++/WinRT 的 Windows SDK。构建脚本会在依赖缺失时使用 NuGet 恢复。可用 `-FrameworkReferences` 指定 .NET Framework 4.7.2 引用目录，用 `-PackagesDirectory` 指定依赖目录。
